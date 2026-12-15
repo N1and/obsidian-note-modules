@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "minAppVersion": "1.5.0",
   "description": "Author and run reusable declarative modules inside your notes.",
-  "author": "",
+  "author": "N1and",
+  "authorUrl": "https://github.com/N1and",
   "isDesktopOnly": false
 }

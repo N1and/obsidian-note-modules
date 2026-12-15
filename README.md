@@ -38,7 +38,7 @@ Module definitions contain only declarative data:
 
 - Obsidian desktop (mobile and Bases rendering are currently unverified).
 - An Agent that can edit files in your vault and can load the `note-modules` skill (for example Codex). Manual JSON authoring also works, but the skill is what makes natural-language authoring reliable.
-- For network-backed modules: an HTTPS API that returns JSON and allows browser CORS requests. Redirects are rejected.
+- For network-backed modules: an HTTPS API that returns JSON.
 
 ## Installation
 
@@ -118,7 +118,7 @@ Network access is declaration-only:
 - Each source declares a fixed HTTPS `endpoint`, `GET` or `POST` method, `params`, sent note properties (`sends`), response paths to keep (`receives`), and optional header auth via `secretRef`.
 - Parameters can use `{note.property_name}` placeholders. Only properties listed in `sends` are read into the request.
 - Before the first request for each module source, a dialog shows the purpose, actual URL/body, and sent fields. Approval is remembered per module and source until the endpoint or method changes or you revoke it.
-- Requests use browser `fetch` with `redirect: "error"`, no cookies, no referrer, a 15-second timeout, a 100 KB response limit, and `cache: "no-store"`. Only declared `receives` fields are exposed to the view.
+- Requests use Obsidian's `requestUrl` API with a 15-second timeout; responses larger than 100 KB are rejected. Only declared `receives` fields are exposed to the view.
 - Response bodies must be JSON.
 - Module definitions live in `Note Modules/*.json`; note data stays in the note's frontmatter; plugin data (`.obsidian/plugins/note-modules/data.json`) stores API secrets and approvals. API secrets are stored locally in that plugin data file, not encrypted separately, so avoid syncing it to untrusted locations.
 - The plugin has no telemetry and does not scan vault notes for content.
@@ -154,7 +154,7 @@ See the [Note Modules skill](skills/note-modules/SKILL.md) for the complete mark
 
 - Module authoring depends on an Agent with the skill; there is no in-plugin AI chat interface or AI provider implementation yet.
 - Only top-level frontmatter properties are supported.
-- Network APIs must allow CORS, return JSON, use HTTPS without redirects, and keep responses within 100 KB.
+- Network APIs must use HTTPS, return JSON, and keep responses within 100 KB.
 - One request source cannot chain a geocoding call into a weather call. Use coordinate properties or a single API that accepts the desired query.
 - The settings network editor adjusts existing requests; adding or removing sources is done in the module JSON by the Agent.
 - Mobile, callouts, and Bases rendering are unverified.

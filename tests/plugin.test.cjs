@@ -62,6 +62,7 @@ class SettingStub {
   }
   setName(name) { this.name = name; return this; }
   setDesc(desc) { this.desc = desc; return this; }
+  setHeading() { this.heading = true; return this; }
   setClass(cls) { this.cls = cls; return this; }
   addText(cb) { const component = new SettingComponentStub('text'); cb(component); this.components.push(component); return this; }
   addToggle(cb) { const component = new SettingComponentStub('toggle'); cb(component); this.components.push(component); return this; }
@@ -70,6 +71,28 @@ class SettingStub {
   addTextArea(cb) { const component = new SettingComponentStub('textarea'); cb(component); this.components.push(component); return this; }
 }
 class NoticeStub { constructor(message) { (global.__noteModuleNotices ??= []).push(String(message)); } }
+
+const dom = parseHTML('<!doctype html><html><body></body></html>');
+
+function sanitizeHTMLToDomStub(html) {
+  const wrapper = dom.document.createElement('div');
+  wrapper.innerHTML = html;
+  const fragment = dom.document.createDocumentFragment();
+  for (const child of Array.from(wrapper.childNodes)) fragment.appendChild(child);
+  return fragment;
+}
+
+async function requestUrlStub(params) {
+  const response = await fetch(params.url, {
+    method: params.method ?? 'GET',
+    headers: params.headers,
+    ...(params.body !== undefined ? { body: params.body } : {})
+  });
+  const text = await response.text();
+  const bytes = new TextEncoder().encode(text);
+  const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  return { status: response.status, headers: {}, arrayBuffer, text, json: JSON.parse(text) };
+}
 
 const obsidianStub = {
   Plugin: PluginStub,
@@ -80,14 +103,15 @@ const obsidianStub = {
   Notice: NoticeStub,
   Setting: SettingStub,
   TFile: TFileStub,
-  PluginSettingTab: PluginSettingTabStub
+  PluginSettingTab: PluginSettingTabStub,
+  requestUrl: requestUrlStub,
+  sanitizeHTMLToDom: sanitizeHTMLToDomStub
 };
 
 if (typeof global.CustomEvent === 'undefined') {
   global.CustomEvent = class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } };
 }
 
-const dom = parseHTML('<!doctype html><html><body></body></html>');
 const domElementProto = Object.getPrototypeOf(dom.document.createElement('div'));
 if (!domElementProto.empty) {
   domElementProto.empty = function () { this.innerHTML = ''; };
@@ -245,6 +269,9 @@ function createApp(root, frontmatter) {
         update(draft);
         for (const key of Object.keys(fm)) delete fm[key];
         Object.assign(fm, draft);
+      },
+      async trashFile(file) {
+        return vault.delete(file);
       }
     }
   };
@@ -620,8 +647,6 @@ test('declared network sources require approval and secrets, bind declared field
     assert.equal(fetchCalls.length, 1);
     assert.equal(fetchCalls[0].url, 'https://api.open-meteo.com/v1/forecast?latitude=31.2&longitude=121.5&current=temperature_2m');
     assert.equal(fetchCalls[0].options.method, 'GET');
-    assert.equal(fetchCalls[0].options.redirect, 'error');
-    assert.equal(fetchCalls[0].options.credentials, 'omit');
     assert.equal(fetchCalls[0].options.headers.Authorization, 'Bearer test-secret');
     assert.equal(fetchCalls[0].options.body, undefined);
     await waitFor(() => button.disabled === false, 'button re-enabled after fetch');
@@ -949,7 +974,7 @@ test('switches the interface between English and Simplified Chinese from setting
     assert.equal(plugin._savedData.language, 'zh');
     assert.ok(global.__noteModuleNotices.includes('界面语言已更新。'));
 
-    const headings = [...tab.containerEl.querySelectorAll('h3')].map(el => el.textContent);
+    const headings = SettingStub.instances.filter(setting => setting.heading).map(setting => setting.name);
     assert.ok(headings.includes('API 密钥'));
     assert.ok(headings.includes('网络请求'));
     assert.ok(headings.includes('已授权的网络来源'));

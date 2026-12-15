@@ -39,6 +39,7 @@ const en = {
   missingSecret: 'Add the API secret “{secret}” in Settings → Note Modules before refreshing {source}.',
   errorResponseTooLarge: 'Response exceeded the 100 KB limit.',
   errorResponseNotJson: 'Response was not valid JSON.',
+  errorRequestTimeout: 'Request timed out.',
 
   sidebarDescription: 'Agent-generated modules saved in the Note Modules folder load automatically.',
   sidebarLoadErrors: 'Some module files could not be loaded: {errors}',
@@ -207,6 +208,7 @@ const zh: Record<MessageKey, string> = {
   missingSecret: '请先在“设置 → Note Modules”中添加 API 密钥“{secret}”，再刷新 {source}。',
   errorResponseTooLarge: '响应超过 100 KB 上限。',
   errorResponseNotJson: '响应不是有效的 JSON。',
+  errorRequestTimeout: '请求超时。',
 
   sidebarDescription: '保存在 Note Modules 文件夹中的 Agent 生成模块会自动加载。',
   sidebarLoadErrors: '部分模块文件无法加载：{errors}',
@@ -362,7 +364,9 @@ function detectObsidianLocale(): Locale {
     if (/^en/i.test(stored)) return 'en';
   } catch { /* Ignore unavailable storage. */ }
   try {
-    const momentLocale = (globalThis as unknown as { moment?: { locale?: () => string } }).moment?.locale?.() ?? '';
+    const momentLocale = typeof window !== 'undefined'
+      ? ((window as unknown as { moment?: { locale?: () => string } }).moment?.locale?.() ?? '')
+      : '';
     if (/^zh/i.test(momentLocale)) return 'zh';
   } catch { /* Ignore missing moment. */ }
   return 'en';

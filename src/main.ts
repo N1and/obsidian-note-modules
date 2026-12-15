@@ -1,4 +1,4 @@
-import { App, ItemView, MarkdownPostProcessorContext, MarkdownRenderChild, MarkdownView, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf } from 'obsidian';
+import { App, ItemView, MarkdownPostProcessorContext, MarkdownRenderChild, MarkdownView, Modal, Notice, Plugin, PluginSettingTab, requestUrl, sanitizeHTMLToDom, Setting, TFile, WorkspaceLeaf } from 'obsidian';
 import type { Editor } from 'obsidian';
 import { buildSourceRequest, countModuleBlocks, duplicateModule, ExternalDataAuth, ExternalDataDeclaration, ExternalDataSource, extractResponseField, ModuleBlockMoveResult, ModuleBlockRange, ModuleDefinition, moveModuleBlock, moveModuleBlockToLine, interpolateParams, isValidPropertyName, isModuleFilePath, MODULE_BLOCK_LANGUAGE, MODULE_FOLDER, moduleFilePath, parseModuleFile, removeModuleBlocks, sanitizeViewHtml, scopeCss, serializeModule, validateModule, ViewSpec } from './schema';
 
@@ -41,7 +41,6 @@ const MAX_NETWORK_RESPONSE_BYTES = 100 * 1024;
 const FETCH_TIMEOUT_MS = 15000;
 const PROPERTY_REFRESH_DEBOUNCE_MS = 250;
 
-function isModuleFence(line: string) { return /^```note-module\s*$/.test(line); }
 function moduleBlock(moduleId: string) { return `\n\n\`\`\`${MODULE_BLOCK_LANGUAGE}\n${JSON.stringify({ id: moduleId })}\n\`\`\`\n`; }
 
 function parseLanguagePreference(value: unknown): LanguagePreference { return value === 'en' || value === 'zh' ? value : 'auto'; }
@@ -112,7 +111,7 @@ function resolveEditorLineDrop(view: MarkdownView, clientX: number, clientY: num
 }
 
 function cloneValue(value: unknown): unknown {
-  return Array.isArray(value) ? [...value] : value;
+  return Array.isArray(value) ? (value as unknown[]).slice() : value;
 }
 
 function formatDisplayValue(value: unknown): string {
@@ -150,32 +149,6 @@ function parseTimerSeconds(raw: string | null): number | null {
 function formatTimer(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
   return `${Math.floor(safe / 60).toString().padStart(2, '0')}:${(safe % 60).toString().padStart(2, '0')}`;
-}
-
-async function readResponseText(response: Response, t: Translator): Promise<string> {
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > MAX_NETWORK_RESPONSE_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(t('errorResponseTooLarge'));
-      }
-      chunks.push(value);
-    }
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
-    return new TextDecoder().decode(merged);
-  }
-  const text = await response.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_NETWORK_RESPONSE_BYTES) throw new Error(t('errorResponseTooLarge'));
-  return text;
 }
 
 function modulePropertyPaths(module: ModuleDefinition): string[] {
@@ -219,9 +192,7 @@ export default class NoteModulesPlugin extends Plugin {
     if (!doc?.body) return;
     if (!this.instanceLineIndicator || this.instanceLineIndicator.ownerDocument !== doc) {
       this.instanceLineIndicator?.remove();
-      this.instanceLineIndicator = doc.createElement('div');
-      this.instanceLineIndicator.className = 'note-modules-instance-drop-line';
-      doc.body.appendChild(this.instanceLineIndicator);
+      this.instanceLineIndicator = doc.body.createDiv({ cls: 'note-modules-instance-drop-line' });
     }
     this.instanceLineIndicator.style.left = `${Math.max(0, drop.left)}px`;
     this.instanceLineIndicator.style.top = `${Math.max(0, drop.top - 1)}px`;
@@ -284,10 +255,15 @@ export default class NoteModulesPlugin extends Plugin {
       if (isModuleFilePath(file.path) || isModuleFilePath(oldPath)) void this.refreshModuleFiles();
     }));
     this.registerEvent(this.app.workspace.on('editor-drop', (event, editor) => {
+      if (event.defaultPrevented) return;
       const payload = event.dataTransfer?.getData(DRAG_MIME);
       if (!payload) return;
       let dragged: { id?: unknown };
-      try { dragged = JSON.parse(payload); } catch { return; }
+      try {
+        const parsed: unknown = JSON.parse(payload);
+        if (!parsed || typeof parsed !== 'object') return;
+        dragged = parsed as { id?: unknown };
+      } catch { return; }
       if (typeof dragged.id !== 'string') return;
       const module = this.moduleById(dragged.id);
       if (!module?.active) { event.preventDefault(); new Notice(this.t('activateBeforeDrag')); return; }
@@ -300,7 +276,11 @@ export default class NoteModulesPlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => { void this.openManager(); });
     const handleModuleBlock = (source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) => {
       let ref: { id?: unknown };
-      try { ref = JSON.parse(source); } catch { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
+      try {
+        const parsed: unknown = JSON.parse(source);
+        if (!parsed || typeof parsed !== 'object') { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
+        ref = parsed as { id?: unknown };
+      } catch { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
       if (typeof ref.id !== 'string') { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
       const module = this.moduleById(ref.id);
       if (!module) { el.createEl('p', { text: this.t('moduleNotFound') }); return; }
@@ -320,7 +300,7 @@ export default class NoteModulesPlugin extends Plugin {
       if (!leaf) return;
       await leaf.setViewState({ type: VIEW_TYPE, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
+    await this.app.workspace.revealLeaf(leaf);
   }
 
   async persist() { await this.saveData(this.data); }
@@ -384,9 +364,11 @@ export default class NoteModulesPlugin extends Plugin {
   }
   requestSourceApproval(module: ModuleDefinition, source: ExternalDataSource, preview: SourcePreview): Promise<boolean> {
     return new Promise(resolve => {
-      new FetchConsentModal(this.app, this.t, module, source, preview, async approved => {
-        if (approved) await this.approveSource(module.id, source);
-        resolve(approved);
+      new FetchConsentModal(this.app, this.t, module, source, preview, approved => {
+        void (async () => {
+          if (approved) await this.approveSource(module.id, source);
+          resolve(approved);
+        })().catch(() => resolve(approved));
       }).open();
     });
   }
@@ -528,7 +510,7 @@ export default class NoteModulesPlugin extends Plugin {
     const path = this.fileModulePaths.get(module.id);
     if (path) {
       const file = this.app.vault.getAbstractFileByPath(path);
-      if (file instanceof TFile) await this.app.vault.delete(file);
+      if (file instanceof TFile) await this.app.fileManager.trashFile(file);
       else await this.app.vault.adapter.remove(path);
       this.fileModulePaths.delete(module.id);
     }
@@ -556,7 +538,7 @@ export default class NoteModulesPlugin extends Plugin {
   }
 
   async removeInstance(file: TFile, section: { lineStart: number; lineEnd: number } | null, module: ModuleDefinition, removeBoundData: boolean) {
-    if (removeBoundData) await this.app.fileManager.processFrontMatter(file, frontmatter => { for (const path of modulePropertyPaths(module)) delete frontmatter[path]; });
+    if (removeBoundData) await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => { for (const path of modulePropertyPaths(module)) delete frontmatter[path]; });
     this.removeModuleBlock(file, section);
   }
 
@@ -704,7 +686,7 @@ class ModuleRenderer extends MarkdownRenderChild {
 
   private async writeProperty(key: string, value: unknown): Promise<boolean> {
     try {
-      await this.plugin.app.fileManager.processFrontMatter(this.file, frontmatter => { frontmatter[key] = cloneValue(value); });
+      await this.plugin.app.fileManager.processFrontMatter(this.file, (frontmatter: Record<string, unknown>) => { frontmatter[key] = cloneValue(value); });
     } catch (error) {
       new Notice(this.plugin.t('updatePropertyFailed', { key, error: errorText(error) }));
       this.refresh(key);
@@ -717,7 +699,7 @@ class ModuleRenderer extends MarkdownRenderChild {
   private async mutateProperty(key: string, update: (current: unknown) => unknown): Promise<{ ok: boolean; value?: unknown }> {
     let next: unknown;
     try {
-      await this.plugin.app.fileManager.processFrontMatter(this.file, frontmatter => {
+      await this.plugin.app.fileManager.processFrontMatter(this.file, (frontmatter: Record<string, unknown>) => {
         next = update(frontmatter[key]);
         frontmatter[key] = next;
       });
@@ -872,21 +854,14 @@ class ModuleRenderer extends MarkdownRenderChild {
   }
 
   private renderView(root: HTMLElement, view: ViewSpec) {
-    const doc = root.ownerDocument;
     const scope = `note-modules-scope-${Math.random().toString(36).slice(2, 10)}`;
-    const viewEl = doc.createElement('div');
-    viewEl.className = `note-modules-view ${scope}`;
     if (view.css && view.css.trim()) {
-      const styleEl = doc.createElement('style');
-      styleEl.textContent = scopeCss(view.css, `.${scope}`);
-      root.appendChild(styleEl);
+      root.createEl('style', { text: scopeCss(view.css, `.${scope}`) });
     }
-    root.appendChild(viewEl);
-    viewEl.innerHTML = sanitizeViewHtml(view.html);
+    const viewEl = root.createDiv({ cls: `note-modules-view ${scope}` });
+    viewEl.appendChild(sanitizeHTMLToDom(sanitizeViewHtml(view.html)));
     if (!viewEl.children.length && !(viewEl.textContent ?? '').trim()) {
-      const fallback = doc.createElement('p');
-      fallback.textContent = this.plugin.t('emptyView');
-      viewEl.appendChild(fallback);
+      viewEl.createEl('p', { text: this.plugin.t('emptyView') });
       return;
     }
     this.bindViewElements(viewEl);
@@ -920,7 +895,7 @@ class ModuleRenderer extends MarkdownRenderChild {
   }
 
   private bindViewElements(viewEl: HTMLElement) {
-    const bindElements = Array.from(viewEl.querySelectorAll('[data-bind]')) as HTMLElement[];
+    const bindElements = Array.from(viewEl.querySelectorAll<HTMLElement>('[data-bind]'));
     for (const el of bindElements) {
       const key = this.parseBindingKey(el.getAttribute('data-bind') ?? '');
       if (!key) continue;
@@ -932,7 +907,7 @@ class ModuleRenderer extends MarkdownRenderChild {
       }
       this.bindFormElement(el, key);
     }
-    const conditionalElements = Array.from(viewEl.querySelectorAll('[data-if],[data-if-not]')) as HTMLElement[];
+    const conditionalElements = Array.from(viewEl.querySelectorAll<HTMLElement>('[data-if],[data-if-not]'));
     for (const el of conditionalElements) {
       const key = this.parseBindingKey(el.getAttribute('data-if') ?? el.getAttribute('data-if-not') ?? '');
       if (!key) continue;
@@ -953,7 +928,7 @@ class ModuleRenderer extends MarkdownRenderChild {
       update();
       this.bind(key, update);
     }
-    const actionElements = Array.from(viewEl.querySelectorAll('[data-action]')) as HTMLElement[];
+    const actionElements = Array.from(viewEl.querySelectorAll<HTMLElement>('[data-action]'));
     for (const el of actionElements) {
       const action = (el.getAttribute('data-action') ?? '').trim().toLowerCase();
       if (action === 'increment' || action === 'reset' || action === 'set' || action === 'toggle') {
@@ -1011,7 +986,7 @@ class ModuleRenderer extends MarkdownRenderChild {
     }
     if (tag === 'select') {
       const select = el as HTMLSelectElement;
-      const options = Array.from(select.querySelectorAll('option')) as HTMLOptionElement[];
+      const options = Array.from(select.querySelectorAll<HTMLOptionElement>('option'));
       const multiple = select.hasAttribute('multiple');
       const optionValue = (option: HTMLOptionElement) => option.getAttribute('value') ?? option.textContent ?? '';
       const update = () => {
@@ -1119,7 +1094,7 @@ class ModuleRenderer extends MarkdownRenderChild {
     interface TimerState { duration: number; remaining: number; interval?: number; displays: HTMLElement[]; toggles: HTMLElement[]; }
     const states = new Map<string, TimerState>();
     const keyFor = (el: HTMLElement) => (el.getAttribute('data-timer-key') ?? 'default').trim() || 'default';
-    const displayElements = Array.from(viewEl.querySelectorAll('[data-timer]')) as HTMLElement[];
+    const displayElements = Array.from(viewEl.querySelectorAll<HTMLElement>('[data-timer]'));
     for (const el of displayElements) {
       const duration = parseTimerSeconds(el.getAttribute('data-timer'));
       if (duration === null) continue;
@@ -1147,7 +1122,7 @@ class ModuleRenderer extends MarkdownRenderChild {
         state.interval = undefined;
       }
     };
-    const controlElements = Array.from(viewEl.querySelectorAll('[data-action="timer-toggle"],[data-action="timer-reset"]')) as HTMLElement[];
+    const controlElements = Array.from(viewEl.querySelectorAll<HTMLElement>('[data-action="timer-toggle"],[data-action="timer-reset"]'));
     for (const el of controlElements) {
       const action = (el.getAttribute('data-action') ?? '').trim().toLowerCase();
       const state = states.get(keyFor(el));
@@ -1233,18 +1208,21 @@ class ModuleRenderer extends MarkdownRenderChild {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const response = await fetch(request.url, {
-        method: request.method,
-        headers,
-        body: request.body,
-        redirect: 'error',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        cache: 'no-store',
-        signal: controller.signal
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const text = await readResponseText(response, this.plugin.t);
+      const response = await Promise.race([
+        requestUrl({
+          url: request.url,
+          method: request.method,
+          headers,
+          ...(request.body !== undefined ? { body: request.body } : {}),
+          throw: false
+        }),
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener('abort', () => reject(new Error(this.plugin.t('errorRequestTimeout'))), { once: true });
+        })
+      ]);
+      if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`);
+      if (response.arrayBuffer.byteLength > MAX_NETWORK_RESPONSE_BYTES) throw new Error(this.plugin.t('errorResponseTooLarge'));
+      const text = response.text;
       let payload: unknown;
       try { payload = JSON.parse(text); } catch { throw new Error(this.plugin.t('errorResponseNotJson')); }
       if (this.requestSeq.get(source.name) !== seq) return;
@@ -1316,7 +1294,7 @@ class ModuleManagerView extends ItemView {
       if (related && typeof card.contains === 'function' && card.contains(related)) return;
       card.classList.remove('note-modules-card-drop-before', 'note-modules-card-drop-after');
     });
-    card.addEventListener('drop', async event => {
+    card.addEventListener('drop', event => {
       const draggedId = this.draggingModuleId;
       if (!draggedId || draggedId === module.id) return;
       event.preventDefault();
@@ -1324,8 +1302,10 @@ class ModuleManagerView extends ItemView {
       const placeBefore = !this.isDropAfter(card, event);
       this.draggingModuleId = null;
       this.clearDropIndicators();
-      const moved = await this.plugin.reorderModule(draggedId, module.id, placeBefore);
-      if (moved) this.render();
+      void (async () => {
+        const moved = await this.plugin.reorderModule(draggedId, module.id, placeBefore);
+        if (moved) this.render();
+      })().catch(error => new Notice(errorText(error)));
     });
   }
 
@@ -1368,28 +1348,32 @@ class ModuleManagerView extends ItemView {
       }
       const actions = card.createDiv({ cls: 'note-modules-card-actions' });
       actions.createEl('button', { text: t('edit') }).addEventListener('click', () => { this.editingId = module.id; this.render(); });
-      actions.createEl('button', { text: t('copy') }).addEventListener('click', async () => { await this.plugin.duplicateModule(module); this.render(); });
-      const deleteButton = actions.createEl('button', { text: t('delete'), cls: 'mod-warning' });
-      deleteButton.addEventListener('click', async () => {
-        const counts = await this.plugin.countModuleInstances(module.id);
-        new DeleteModuleModal(this.plugin.app, this.plugin.t, module, counts, async removeInstances => {
-          try {
-            if (removeInstances) {
-              const result = await this.plugin.removeModuleInstances(module.id);
-              if (result.failed.length) {
-                new Notice(t('deleteModuleFailedInstances', { files: result.failed.join(', ') }));
-                return;
-              }
-              new Notice(t('removedInstances', { instances: result.instances, notes: result.notes }));
-            }
-            await this.plugin.deleteModule(module);
-            this.render();
-          } catch (error) {
-            new Notice(error instanceof Error ? error.message : t('deleteModuleFailed'));
-          }
-        }).open();
+      actions.createEl('button', { text: t('copy') }).addEventListener('click', () => {
+        void this.plugin.duplicateModule(module).then(() => this.render()).catch(error => new Notice(errorText(error)));
       });
+      const deleteButton = actions.createEl('button', { text: t('delete'), cls: 'mod-warning' });
+      deleteButton.addEventListener('click', () => { void this.handleModuleDelete(module); });
     }
+  }
+
+  private async handleModuleDelete(module: ModuleDefinition) {
+    const counts = await this.plugin.countModuleInstances(module.id);
+    new DeleteModuleModal(this.plugin.app, this.plugin.t, module, counts, async removeInstances => {
+      try {
+        if (removeInstances) {
+          const result = await this.plugin.removeModuleInstances(module.id);
+          if (result.failed.length) {
+            new Notice(this.plugin.t('deleteModuleFailedInstances', { files: result.failed.join(', ') }));
+            return;
+          }
+          new Notice(this.plugin.t('removedInstances', { instances: result.instances, notes: result.notes }));
+        }
+        await this.plugin.deleteModule(module);
+        this.render();
+      } catch (error) {
+        new Notice(error instanceof Error ? error.message : this.plugin.t('deleteModuleFailed'));
+      }
+    }).open();
   }
 }
 
@@ -1479,7 +1463,7 @@ function buildExternalDataFromDraft(module: ModuleDefinition, draft: NetworkModu
       const prefix = sourceDraft.authPrefix;
       if (!/^[A-Za-z][A-Za-z0-9-]{0,39}$/.test(name)) return { ok: false, error: t('errAuthHeaderInvalid', { source: sourceDraft.name }) };
       if (!/^[a-z0-9-]{1,64}$/.test(secretRef)) return { ok: false, error: t('errSecretRefInvalid', { source: sourceDraft.name }) };
-      if (prefix.length > 20 || /[\r\n\u0000]/.test(prefix)) return { ok: false, error: t('errAuthPrefixInvalid', { source: sourceDraft.name }) };
+      if (prefix.length > 20 || /[\r\n]/.test(prefix) || prefix.includes('\u0000')) return { ok: false, error: t('errAuthPrefixInvalid', { source: sourceDraft.name }) };
       auth = { type: 'header', name, secretRef, ...(prefix ? { prefix } : {}) };
     }
     const source: ExternalDataSource = {
@@ -1508,7 +1492,7 @@ class NoteModulesSettingTab extends PluginSettingTab {
   override display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl('h2', { text: this.plugin.t('pluginName') });
+    new Setting(containerEl).setName(this.plugin.t('pluginName')).setHeading();
     this.displayLanguage(containerEl);
     this.displaySecrets(containerEl);
     this.displayNetworkRequests(containerEl);
@@ -1532,7 +1516,7 @@ class NoteModulesSettingTab extends PluginSettingTab {
 
   private displaySecrets(containerEl: HTMLElement) {
     const t = this.plugin.t;
-    containerEl.createEl('h3', { text: t('apiSecrets') });
+    new Setting(containerEl).setName(t('apiSecrets')).setHeading();
     const refs = new Set<string>();
     for (const module of this.plugin.modules()) {
       for (const source of module.externalData?.sources ?? []) {
@@ -1559,7 +1543,7 @@ class NoteModulesSettingTab extends PluginSettingTab {
 
   private displayNetworkRequests(containerEl: HTMLElement) {
     const t = this.plugin.t;
-    containerEl.createEl('h3', { text: t('networkRequests') });
+    new Setting(containerEl).setName(t('networkRequests')).setHeading();
     const modules = this.plugin.modules().filter(module => module.externalData);
     if (!modules.length) {
       containerEl.createEl('p', { text: t('noNetworkRequests') });
@@ -1619,7 +1603,7 @@ class NoteModulesSettingTab extends PluginSettingTab {
   private renderNetworkSource(section: HTMLElement, module: ModuleDefinition, sourceDraft: NetworkSourceDraft) {
     const t = this.plugin.t;
     const box = section.createDiv({ cls: 'note-modules-network-source' });
-    box.createEl('h5', { text: t('sourceTitle', { name: sourceDraft.name }) });
+    new Setting(box).setName(t('sourceTitle', { name: sourceDraft.name })).setHeading();
     const originalSource = module.externalData?.sources.find(source => source.name === sourceDraft.name);
     const approved = Boolean(originalSource && this.plugin.isSourceApproved(module.id, originalSource));
     const approval = new Setting(box)
@@ -1640,7 +1624,7 @@ class NoteModulesSettingTab extends PluginSettingTab {
       .setName(t('method'))
       .setDesc(t('methodDesc'))
       .addDropdown(dropdown => dropdown.addOptions({ GET: 'GET', POST: 'POST' }).setValue(sourceDraft.method).onChange(value => sourceDraft.method = value as 'GET' | 'POST'));
-    box.createEl('h6', { text: t('parameters') });
+    new Setting(box).setName(t('parameters')).setHeading();
     box.createEl('p', { text: t('parametersHelp'), cls: 'note-modules-hint' });
     const paramsEl = box.createDiv({ cls: 'note-modules-network-params' });
     const renderParams = () => {
@@ -1691,7 +1675,7 @@ class NoteModulesSettingTab extends PluginSettingTab {
 
   private displayApprovals(containerEl: HTMLElement) {
     const t = this.plugin.t;
-    containerEl.createEl('h3', { text: t('approvedSources') });
+    new Setting(containerEl).setName(t('approvedSources')).setHeading();
     const consents = this.plugin.listConsents();
     if (!consents.length) containerEl.createEl('p', { text: t('noApprovedSources') });
     for (const consent of consents) {
@@ -1764,16 +1748,14 @@ class DeleteModuleModal extends Modal {
     }
     const actions = this.contentEl.createDiv({ cls: 'note-modules-delete-actions' });
     if (this.counts.instances > 0) {
-      actions.createEl('button', { text: t('deleteModuleAndInstances'), cls: 'mod-warning' }).addEventListener('click', async () => {
-        this.close();
-        await this.onDelete(true);
-      });
+      actions.createEl('button', { text: t('deleteModuleAndInstances'), cls: 'mod-warning' }).addEventListener('click', () => this.confirmDelete(true));
     }
-    actions.createEl('button', { text: t(this.counts.instances > 0 ? 'deleteModuleOnly' : 'deleteModule'), cls: 'mod-warning' }).addEventListener('click', async () => {
-      this.close();
-      await this.onDelete(false);
-    });
+    actions.createEl('button', { text: t(this.counts.instances > 0 ? 'deleteModuleOnly' : 'deleteModule'), cls: 'mod-warning' }).addEventListener('click', () => this.confirmDelete(false));
     actions.createEl('button', { text: t('cancel') }).addEventListener('click', () => this.close());
+  }
+  private confirmDelete(removeInstances: boolean) {
+    this.close();
+    void this.onDelete(removeInstances).catch(error => new Notice(errorText(error)));
   }
   override onClose() { this.contentEl.empty(); }
 }
@@ -1787,10 +1769,18 @@ class DeleteInstanceModal extends Modal {
     this.contentEl.createEl('p', { text: t('deleteInstanceDataInfo', { properties: modulePropertyPaths(this.module).join(', ') || t('noBoundProperties') }) });
     const actions = this.contentEl.createDiv({ cls: 'note-modules-delete-actions' });
     const keep = actions.createEl('button', { text: t('deleteInstanceKeepData') });
-    keep.addEventListener('click', async () => { await this.remove(false); this.close(); });
+    keep.addEventListener('click', () => { void this.removeAndClose(false); });
     const clear = actions.createEl('button', { text: t('deleteInstanceAndData'), cls: 'mod-warning' });
-    clear.addEventListener('click', async () => { await this.remove(true); this.close(); });
+    clear.addEventListener('click', () => { void this.removeAndClose(true); });
     actions.createEl('button', { text: t('cancel') }).addEventListener('click', () => this.close());
+  }
+  private async removeAndClose(removeBoundData: boolean) {
+    try {
+      await this.remove(removeBoundData);
+      this.close();
+    } catch (error) {
+      new Notice(errorText(error));
+    }
   }
   override onClose() { this.contentEl.empty(); }
 }

@@ -338,8 +338,8 @@ function escapeText(value: string): string {
 
 function decodeEntities(value: string): string {
   return value
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#([0-9]+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, '<')
@@ -665,6 +665,13 @@ export function extractResponseField(payload: unknown, path: string): unknown {
   return current;
 }
 
+function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    if (value.charCodeAt(index) <= 0x1f) return true;
+  }
+  return false;
+}
+
 function validateAuth(value: unknown): boolean {
   if (value === null || value === undefined) return true;
   if (!value || typeof value !== 'object') return false;
@@ -672,13 +679,13 @@ function validateAuth(value: unknown): boolean {
   return auth.type === 'header' &&
     typeof auth.name === 'string' && /^[A-Za-z][A-Za-z0-9-]{0,39}$/.test(auth.name) && !RESERVED_HEADER_NAMES.has(auth.name.toLowerCase()) &&
     typeof auth.secretRef === 'string' && /^[a-z0-9-]{1,64}$/.test(auth.secretRef) &&
-    (auth.prefix === undefined || (typeof auth.prefix === 'string' && auth.prefix.length <= 20 && !/[\r\n\u0000]/.test(auth.prefix)));
+    (auth.prefix === undefined || (typeof auth.prefix === 'string' && auth.prefix.length <= 20 && !hasControlCharacters(auth.prefix)));
 }
 
 function validateSource(value: unknown): value is ExternalDataSource {
   if (!value || typeof value !== 'object') return false;
   const source = value as Partial<ExternalDataSource>;
-  if (typeof source.name !== 'string' || source.name.length === 0 || source.name.length > 80 || /[\u0000-\u001f:]/.test(source.name)) return false;
+  if (typeof source.name !== 'string' || source.name.length === 0 || source.name.length > 80 || hasControlCharacters(source.name) || source.name.includes(':')) return false;
   if (typeof source.endpoint !== 'string') return false;
   let url: URL;
   try { url = new URL(source.endpoint); } catch { return false; }

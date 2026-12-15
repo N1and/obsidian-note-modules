@@ -38,7 +38,7 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 
 - Obsidian 桌面端（移动端和 Bases 渲染目前尚未验证）。
 - 一个能编辑 vault 中文件、并能加载 `note-modules` skill 的 Agent（例如 Codex）。也可以手动编写 JSON，但借助 skill 才能可靠地通过自然语言创作。
-- 使用网络功能的模块需要：一个返回 JSON、且允许浏览器 CORS 请求的 HTTPS API。重定向会被拒绝。
+- 使用网络功能的模块需要：一个返回 JSON 的 HTTPS API。
 
 ## 安装
 
@@ -118,7 +118,7 @@ Note Modules 尚未发布到 Obsidian 的社区插件目录，目前需手动安
 - 每个来源都声明固定的 HTTPS `endpoint`、`GET` 或 `POST` 方法、`params`、要发送的笔记属性（`sends`）、要保留的响应路径（`receives`），以及可选的、通过 `secretRef` 指定的请求头鉴权。
 - 参数可以使用 `{note.属性名}` 占位符。只有列在 `sends` 中的属性才会被读入请求。
 - 每个模块来源在首次请求前会弹出对话框，展示用途、真实 URL/请求体和发送字段。授权按"模块 + 来源"记住，直到 endpoint 或 method 变化，或你手动撤销。
-- 请求使用浏览器 `fetch`，设置 `redirect: "error"`、不带 Cookie、不发 Referrer、15 秒超时、100 KB 响应大小上限，以及 `cache: "no-store"`。只有声明的 `receives` 字段会暴露给视图。
+- 请求使用 Obsidian 的 `requestUrl` API，超时时间为 15 秒；超过 100 KB 的响应会被拒绝。只有声明的 `receives` 字段会暴露给视图。
 - 响应体必须是 JSON。
 - 模块定义位于 `Note Modules/*.json`；笔记数据保留在笔记 frontmatter 中；插件数据（`.obsidian/plugins/note-modules/data.json`）保存 API 密钥和授权记录。API 密钥以本地明文形式存放在该插件数据文件中，未单独加密，请避免把它同步到不受信任的位置。
 - 本插件不含任何遥测，也不会扫描 vault 中的笔记内容。
@@ -154,7 +154,7 @@ Note Modules 尚未发布到 Obsidian 的社区插件目录，目前需手动安
 
 - 模块创作依赖带有该 skill 的 Agent；插件目前还没有内置 AI 对话界面或 AI 服务实现。
 - 仅支持顶层 frontmatter 属性。
-- 网络 API 必须允许 CORS、返回 JSON、使用 HTTPS 且不重定向，响应体不超过 100 KB。
+- 网络 API 必须使用 HTTPS、返回 JSON，且响应体不超过 100 KB。
 - 单个请求来源无法把地理编码接口和天气接口串联起来。请改用坐标属性，或使用一个能直接接收所需查询的 API。
 - 设置里的网络编辑器用于调整已有请求；新增或删除来源需由 Agent 在模块 JSON 中完成。
 - 移动端、Callout 和 Bases 的渲染尚未验证。

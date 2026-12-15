@@ -126,7 +126,13 @@ if (!domElementProto.empty) {
     return el;
   };
   domElementProto.createDiv = function (options = {}) { return this.createEl('div', options); };
+  domElementProto.createSpan = function (options = {}) { return this.createEl('span', options); };
 }
+class CSSStyleSheetStub {
+  constructor() { this.cssText = ''; }
+  replaceSync(text) { this.cssText = text; }
+}
+dom.window.CSSStyleSheet = CSSStyleSheetStub;
 global.window = { setTimeout, clearTimeout, setInterval, clearInterval };
 global.document = { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} };
 
@@ -507,9 +513,11 @@ test('renders view HTML with scoped CSS and binds form controls, actions and con
 
     const viewEl = container.querySelector('.note-modules-view');
     assert.ok(viewEl.className.includes('note-modules-scope-'));
-    const style = container.querySelector('style');
-    assert.ok(style.textContent.includes('.note-modules-scope-'));
-    assert.ok(style.textContent.includes(' .card {'));
+    const scope = viewEl.className.split(/\s+/).find(cls => cls.startsWith('note-modules-scope-'));
+    assert.equal(container.querySelector('style'), null);
+    const sheet = dom.document.adoptedStyleSheets.find(item => item.cssText.includes(`.${scope}`));
+    assert.ok(sheet);
+    assert.ok(sheet.cssText.includes(' .card {'));
 
     const click = el => el.dispatchEvent(new dom.window.Event('click'));
     const change = el => el.dispatchEvent(new dom.window.Event('change'));

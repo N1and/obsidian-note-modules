@@ -44,6 +44,14 @@ const PROPERTY_REFRESH_DEBOUNCE_MS = 250;
 function moduleBlock(moduleId: string) { return `\n\n\`\`\`${MODULE_BLOCK_LANGUAGE}\n${JSON.stringify({ id: moduleId })}\n\`\`\`\n`; }
 
 function parseLanguagePreference(value: unknown): LanguagePreference { return value === 'en' || value === 'zh' ? value : 'auto'; }
+function parseModuleRefId(raw: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !('id' in parsed)) return null;
+    const id = parsed.id;
+    return typeof id === 'string' ? id : null;
+  } catch { return null; }
+}
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
 function textPosition(text: string, offset: number) {
@@ -258,14 +266,9 @@ export default class NoteModulesPlugin extends Plugin {
       if (event.defaultPrevented) return;
       const payload = event.dataTransfer?.getData(DRAG_MIME);
       if (!payload) return;
-      let dragged: { id?: unknown };
-      try {
-        const parsed: unknown = JSON.parse(payload);
-        if (!parsed || typeof parsed !== 'object') return;
-        dragged = parsed as { id?: unknown };
-      } catch { return; }
-      if (typeof dragged.id !== 'string') return;
-      const module = this.moduleById(dragged.id);
+      const moduleId = parseModuleRefId(payload);
+      if (!moduleId) return;
+      const module = this.moduleById(moduleId);
       if (!module?.active) { event.preventDefault(); new Notice(this.t('activateBeforeDrag')); return; }
       event.preventDefault();
       editor.replaceSelection(moduleBlock(module.id));
@@ -275,14 +278,9 @@ export default class NoteModulesPlugin extends Plugin {
     this.addRibbonIcon('dice', this.t('pluginName'), () => { void this.openManager(); });
     this.app.workspace.onLayoutReady(() => { void this.openManager(); });
     const handleModuleBlock = (source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) => {
-      let ref: { id?: unknown };
-      try {
-        const parsed: unknown = JSON.parse(source);
-        if (!parsed || typeof parsed !== 'object') { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
-        ref = parsed as { id?: unknown };
-      } catch { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
-      if (typeof ref.id !== 'string') { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
-      const module = this.moduleById(ref.id);
+      const moduleId = parseModuleRefId(source);
+      if (!moduleId) { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
+      const module = this.moduleById(moduleId);
       if (!module) { el.createEl('p', { text: this.t('moduleNotFound') }); return; }
       const file = this.app.vault.getAbstractFileByPath(ctx.sourcePath);
       if (!(file instanceof TFile)) { el.createEl('p', { text: this.t('openInMarkdown') }); return; }
@@ -599,6 +597,7 @@ class ModuleRenderer extends MarkdownRenderChild {
   private requestSeq = new Map<string, number>();
   private autoRefreshTimers = new Map<string, number>();
   private autoRefreshStarted = false;
+  private viewSheets: Array<{ doc: Document; sheet: CSSStyleSheet }> = [];
   constructor(container: HTMLElement, private readonly plugin: NoteModulesPlugin, private readonly file: TFile, module: ModuleDefinition, private readonly getSection: () => { lineStart: number; lineEnd: number } | null) { super(container); this.module = module; }
   override onload() {
     document.addEventListener(this.plugin.eventName(), this.onState);
@@ -613,6 +612,31 @@ class ModuleRenderer extends MarkdownRenderChild {
     this.detachNoteDropListeners();
     this.clearTimers();
     this.clearAutoRefresh();
+    this.clearViewStyles();
+  }
+
+  private clearViewStyles() {
+    for (const item of this.viewSheets) {
+      const current = item.doc.adoptedStyleSheets;
+      if (!current) continue;
+      const next = Array.from(current).filter(sheet => sheet !== item.sheet);
+      if (next.length !== current.length) item.doc.adoptedStyleSheets = next;
+    }
+    this.viewSheets = [];
+  }
+
+  private applyViewStyles(root: HTMLElement, scope: string, css: string) {
+    const scoped = scopeCss(css, `.${scope}`);
+    if (!scoped) return;
+    const doc = root.ownerDocument;
+    const StyleSheetCtor = doc.defaultView?.CSSStyleSheet;
+    if (!StyleSheetCtor) return;
+    try {
+      const sheet = new StyleSheetCtor();
+      sheet.replaceSync(scoped);
+      doc.adoptedStyleSheets = [...(doc.adoptedStyleSheets ?? []), sheet];
+      this.viewSheets.push({ doc, sheet });
+    } catch { /* Ignore stylesheets this platform cannot construct. */ }
   }
 
   private clearTimers() { for (const timer of this.timers) window.clearInterval(timer); this.timers.clear(); }
@@ -714,6 +738,7 @@ class ModuleRenderer extends MarkdownRenderChild {
 
   render() {
     const root = this.containerEl;
+    this.clearViewStyles();
     root.empty();
     this.clearTimers();
     this.clearAutoRefresh();
@@ -723,7 +748,7 @@ class ModuleRenderer extends MarkdownRenderChild {
     root.addClass('note-modules-module');
     const t = this.plugin.t;
     const header = root.createDiv({ cls: 'note-modules-instance-header' });
-    const dragHandle = header.createEl('span', { cls: 'note-modules-instance-drag', text: '⠿' });
+    const dragHandle = header.createSpan({ cls: 'note-modules-instance-drag', text: '⠿' });
     dragHandle.setAttribute('role', 'button');
     dragHandle.setAttribute('tabindex', '0');
     dragHandle.setAttribute('aria-label', t('dragInstance'));
@@ -855,9 +880,7 @@ class ModuleRenderer extends MarkdownRenderChild {
 
   private renderView(root: HTMLElement, view: ViewSpec) {
     const scope = `note-modules-scope-${Math.random().toString(36).slice(2, 10)}`;
-    if (view.css && view.css.trim()) {
-      root.createEl('style', { text: scopeCss(view.css, `.${scope}`) });
-    }
+    if (view.css && view.css.trim()) this.applyViewStyles(root, scope, view.css);
     const viewEl = root.createDiv({ cls: `note-modules-view ${scope}` });
     viewEl.appendChild(sanitizeHTMLToDom(sanitizeViewHtml(view.html)));
     if (!viewEl.children.length && !(viewEl.textContent ?? '').trim()) {

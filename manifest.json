@@ -1,0 +1,9 @@
+{
+  "id": "note-modules",
+  "name": "Note Modules",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Author and run reusable declarative modules inside your notes.",
+  "author": "",
+  "isDesktopOnly": false
+}

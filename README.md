@@ -35,6 +35,25 @@ Module definitions contain only declarative data:
 - `data-bind`, `data-action`, `data-if`, `data-timer` — allowed interactions
 - `externalData` — optional declared network sources
 
+## Using modules
+
+### Sidebar
+
+- **Toggle** — enable or disable a module. Disabled modules disappear from rendered note instances.
+- **Edit** — change the module name and description. View markup and bindings stay in the module JSON file.
+- **Copy** — create an independent duplicate with a new ID.
+- **Delete** — count matching instance blocks in Markdown notes and choose whether to remove those blocks while keeping note properties.
+- **Drag** — drop a card above another card in the sidebar to reorder the list (the order is remembered in plugin data). Drag an active card into a Markdown editor to insert a module instance.
+
+### Note instances
+
+- **Move** — drag the grip handle (⠿) in an instance header. Drop it above or below another instance, or anywhere over the note's editable text in source / live preview: a horizontal line marks where the module block will be inserted. The plugin moves the corresponding `note-module` block in the note source and keeps surrounding text and blank-line spacing. In reading view only instance-to-instance moves are available.
+- **Delete instance** — remove the instance block from the note, optionally clearing the note properties bound by that module.
+
+### Note properties
+
+Bound properties are top-level YAML frontmatter keys (nested paths are not supported). Supported controls include text and number inputs, range inputs, checkboxes, radio buttons, single and multiple selects, progress bars, and meters. Failed writes show a Notice and restore the displayed value.
+
 ## Requirements
 
 - Obsidian desktop (mobile and Bases rendering are currently unverified).
@@ -62,48 +81,6 @@ When the plugin loads, it writes its bundled Agent skill into the vault's standa
 It updates those files automatically when the plugin loads. You can reinstall them from **Settings → Note Modules → Agent skill**, and reopen the in-app walkthrough from **Settings → Note Modules → Quick start guide**.
 
 The plugin itself does not call an AI service; your Agent creates and edits module files, and the plugin provides the runtime and safety checks.
-
-## Quick start
-
-On first enable, the plugin starts an interactive **Quick start** tour. The five-step tour opens by introducing the plugin and what the tour covers, then dims the screen, spotlights the control to use with an arrow, and advances when you complete the real action: drag the example card into the prepared note (step 2), then review the approval dialog that opens automatically and click **Allow this source** (step 3). Step 4 spotlights the whole example module and explains that the instance or the module can be removed later; step 5 covers creating your own modules with your Agent and shows a ready-to-use example prompt. You can restart it from **Settings → Note Modules → Quick start guide**.
-
-To create your own module:
-
-1. Open Claude Code or Codex at your vault folder (the plugin has already installed the skill in `.agents/skills` and `.claude/skills`).
-2. Ask your Agent to create a module, for example:
-
-   > Create a reading focus module for this note. Track `pages_read` from 0 to 30 with a progress display, an “Add 1 page” button, a reset button, a 25-minute timer, and a checklist stored in `reading_preflight` as a list.
-
-3. The Agent saves `.note-modules/reading-focus.json`. The card appears in the Note Modules sidebar automatically; there is nothing to import.
-4. Drag the **Reading focus** card into a note.
-5. Click **Add 1 page**: the note's `pages_read` frontmatter property updates and every bound display refreshes.
-
-The plugin also creates a ready-to-try note, **Note Modules Example.md**, with `weather_place`, `weather_latitude`, and `weather_longitude` prefilled for Beijing (`39.9042`, `116.4074`). The sidebar includes a built-in **Example: Location weather** module: drag it into the example note; the instance requests weather immediately and opens the approval dialog, where you allow Open-Meteo once. The inputs write to the note's frontmatter, and later changes to the coordinates refresh the weather automatically.
-
-A network-backed example:
-
-> Create a location weather module that reads `weather_place`, `weather_latitude`, and `weather_longitude` from the current note and uses Open-Meteo to show the current temperature, humidity, and wind speed. Refresh automatically when the coordinates change.
-
-Save the module, add the properties to a note, insert the module, and click **Allow this source** once in the consent dialog.
-
-## Using modules
-
-### Sidebar
-
-- **Toggle** — enable or disable a module. Disabled modules disappear from rendered note instances.
-- **Edit** — change the module name and description. View markup and bindings stay in the module JSON file.
-- **Copy** — create an independent duplicate with a new ID.
-- **Delete** — count matching instance blocks in Markdown notes and choose whether to remove those blocks while keeping note properties.
-- **Drag** — drop a card above another card in the sidebar to reorder the list (the order is remembered in plugin data). Drag an active card into a Markdown editor to insert a module instance.
-
-### Note instances
-
-- **Move** — drag the grip handle (⠿) in an instance header. Drop it above or below another instance, or anywhere over the note's editable text in source / live preview: a horizontal line marks where the module block will be inserted. The plugin moves the corresponding `note-module` block in the note source and keeps surrounding text and blank-line spacing. In reading view only instance-to-instance moves are available.
-- **Delete instance** — remove the instance block from the note, optionally clearing the note properties bound by that module.
-
-### Note properties
-
-Bound properties are top-level YAML frontmatter keys (nested paths are not supported). Supported controls include text and number inputs, range inputs, checkboxes, radio buttons, single and multiple selects, progress bars, and meters. Failed writes show a Notice and restore the displayed value.
 
 ## Settings
 

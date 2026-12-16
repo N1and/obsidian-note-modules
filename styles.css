@@ -197,3 +197,22 @@
 .note-modules-auth-fields {
   margin-left: 0.5em;
 }
+
+.note-modules-guide-button {
+  margin-bottom: 0.75em;
+}
+
+.note-modules-quick-start-steps {
+  padding-left: 1.35em;
+  line-height: 1.6;
+}
+
+.note-modules-quick-start-steps li {
+  margin-bottom: 0.6em;
+}
+
+.note-modules-quick-start-prompt {
+  margin: 0.5em 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

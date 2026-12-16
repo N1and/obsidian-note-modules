@@ -32,7 +32,13 @@ class PluginSettingTabStub {
   hide() {}
 }
 class MarkdownRenderChildStub { constructor(containerEl) { this.containerEl = containerEl; } registerEvent() {} }
-class ModalStub { constructor(app) { this.app = app; this.contentEl = createElementStub(); } setTitle() {} close() {} }
+class ModalStub {
+  static instances = [];
+  constructor(app) { this.app = app; this.contentEl = createElementStub(); ModalStub.instances.push(this); }
+  setTitle(title) { this.title = title; }
+  open() { this.onOpen?.(); }
+  close() { this.closed = true; this.onClose?.(); }
+}
 class MarkdownViewStub extends ViewStub {}
 class SettingComponentStub {
   constructor(kind) {
@@ -1280,6 +1286,57 @@ test('drops a module instance onto plain note text at the pointer line', async (
     await waitFor(() => editor.getValue() === expected, 'free drop into note text');
     assert.equal(dom.document.body.querySelector('.note-modules-instance-drop-line'), null);
     dom.document.body.removeChild(wrapper);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('installs and updates the bundled Agent skill in project skill folders', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-skill-'));
+  try {
+    const { plugin } = await createPlugin(root);
+    const bundled = fs.readFileSync(path.join(__dirname, '..', 'skills', 'note-modules', 'SKILL.md'), 'utf8');
+    const codexPath = path.join(root, '.agents', 'skills', 'note-modules', 'SKILL.md');
+    const claudePath = path.join(root, '.claude', 'skills', 'note-modules', 'SKILL.md');
+    assert.equal(fs.readFileSync(codexPath, 'utf8'), bundled);
+    assert.equal(fs.readFileSync(claudePath, 'utf8'), bundled);
+
+    fs.writeFileSync(claudePath, 'stale content');
+    const updated = await plugin.ensureAgentSkill();
+    assert.deepEqual(updated.written, ['.claude/skills/note-modules/SKILL.md']);
+    assert.deepEqual(updated.failed, []);
+    assert.equal(fs.readFileSync(claudePath, 'utf8'), bundled);
+
+    const unchanged = await plugin.ensureAgentSkill();
+    assert.deepEqual(unchanged.written, []);
+    assert.deepEqual(unchanged.failed, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('opens the quick start guide with skill paths and an example prompt', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-guide-'));
+  try {
+    const { plugin } = await createPlugin(root);
+    ModalStub.instances.length = 0;
+    plugin.openQuickStart();
+    const modal = ModalStub.instances[ModalStub.instances.length - 1];
+    assert.equal(modal.title, 'Quick start');
+    const collectText = node => [node.text ?? '', ...(node.children ?? []).map(collectText)].join(' ');
+    const text = collectText(modal.contentEl);
+    assert.ok(text.includes('.agents/skills/note-modules/SKILL.md'));
+    assert.ok(text.includes('.claude/skills/note-modules/SKILL.md'));
+    assert.ok(text.includes('Create a reading focus module for this note.'));
+    assert.ok(text.includes('Note Modules/<id>.json'));
+    modal.close();
+    assert.equal(modal.closed, true);
+
+    const factory = plugin._viewFactories.get('note-modules-manager');
+    const container = createDomContainer();
+    const view = factory({ containerEl: container });
+    view.render();
+    assert.ok(container.querySelector('.note-modules-guide-button'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -37,38 +37,42 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 ## 环境要求
 
 - Obsidian 桌面端（移动端和 Bases 渲染目前尚未验证）。
-- 一个能编辑 vault 中文件、并能加载 `note-modules` skill 的 Agent（例如 Codex）。也可以手动编写 JSON，但借助 skill 才能可靠地通过自然语言创作。
+- 一个能编辑 vault 中文件、并能加载 `note-modules` skill 的 Agent（例如 Claude Code 或 Codex）。也可以手动编写 JSON，但借助 skill 才能可靠地通过自然语言创作。
 - 使用网络功能的模块需要：一个返回 JSON 的 HTTPS API。
 
 ## 安装
 
-Note Modules 尚未发布到 Obsidian 的社区插件目录，目前需手动安装：
+从 Obsidian 社区插件目录安装：
 
-1. 下载或构建 `main.js`、`manifest.json` 和 `styles.css`。
-2. 创建目录 `<你的vault>/.obsidian/plugins/note-modules/`。
-3. 将上述三个文件复制进去。
-4. 打开 Obsidian，进入 **Settings → Community plugins**，启用 **Note Modules**。
-5. 点击左侧功能区的骰子图标，打开模块侧栏。
+1. 打开 **Settings → Community plugins**，搜索 **Note Modules**，安装并启用。
+2. 点击左侧功能区的骰子图标，打开模块侧栏。
 
-### 安装 Agent skill
+也可以手动安装：将 `main.js`、`manifest.json` 和 `styles.css` 复制到 `<你的vault>/.obsidian/plugins/note-modules/`，重启 Obsidian 后在 **Settings → Community plugins** 中启用 **Note Modules**。
 
-把 `skills/note-modules/` 目录复制到你的 Agent 使用的 skills 目录。例如，在 vault 内工作的 Codex：
+### Agent skill（自动安装）
+
+插件加载时，会自动把内置的 Agent skill 写入 vault 的标准项目 skill 目录：
 
 ```text
-<你的vault>/.agents/skills/note-modules/SKILL.md
+<你的vault>/.agents/skills/note-modules/SKILL.md   （Codex）
+<你的vault>/.claude/skills/note-modules/SKILL.md   （Claude Code）
 ```
+
+插件每次加载时会自动保持这些文件为最新版本。可在 **Settings → Note Modules → Agent skill** 中重新安装；也可以在 **Settings → Note Modules → Quick start guide** 或侧栏顶部的 **Open quick start** 按钮中重新打开内置引导教程。
 
 插件本身不调用 AI 服务；由你的 Agent 创建和编辑模块文件，插件提供运行时与安全检查。
 
 ## 快速上手
 
-1. 安装插件和 Agent skill。
+首次启用插件时会自动弹出简短的 **Quick start** 引导：
+
+1. 在你的 vault 文件夹中打开 Claude Code 或 Codex（插件已经把 skill 安装到 `.agents/skills` 和 `.claude/skills`）。
 2. 让 Agent 创建一个模块，例如：
 
    > 为这篇笔记创建一个阅读专注模块。用进度显示跟踪 `pages_read`（从 0 到 30），加一个"加 1 页"按钮和一个重置按钮，一个 25 分钟计时器，以及一个以列表形式保存在 `reading_preflight` 中的清单。
 
-3. Agent 保存 `Note Modules/reading-focus.json`。
-4. 打开 Note Modules 侧栏，将 **Reading focus** 卡片拖进笔记。
+3. Agent 保存 `Note Modules/reading-focus.json`。模块卡片会自动出现在 Note Modules 侧栏中，无需导入。
+4. 将 **Reading focus** 卡片拖进笔记。
 5. 点击 **Add 1 page**：笔记的 `pages_read` frontmatter 属性会更新，所有绑定的显示都会同步刷新。
 
 一个联网示例：

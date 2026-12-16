@@ -37,38 +37,42 @@ Module definitions contain only declarative data:
 ## Requirements
 
 - Obsidian desktop (mobile and Bases rendering are currently unverified).
-- An Agent that can edit files in your vault and can load the `note-modules` skill (for example Codex). Manual JSON authoring also works, but the skill is what makes natural-language authoring reliable.
+- An Agent that can edit files in your vault and can load the `note-modules` skill (for example Claude Code or Codex). Manual JSON authoring also works, but the skill is what makes natural-language authoring reliable.
 - For network-backed modules: an HTTPS API that returns JSON.
 
 ## Installation
 
-Note Modules is not yet published in Obsidian's Community plugins directory. Install manually:
+Install from Obsidian's Community plugins directory:
 
-1. Download or build `main.js`, `manifest.json`, and `styles.css`.
-2. Create the folder `<your-vault>/.obsidian/plugins/note-modules/`.
-3. Copy those three files into it.
-4. Open Obsidian, go to **Settings → Community plugins**, and enable **Note Modules**.
-5. Click the dice icon in the ribbon to open the module sidebar.
+1. Open **Settings → Community plugins**, search for **Note Modules**, then install and enable it.
+2. Click the dice icon in the ribbon to open the module sidebar.
 
-### Install the Agent skill
+To install manually instead, copy `main.js`, `manifest.json`, and `styles.css` into `<your-vault>/.obsidian/plugins/note-modules/`, reload Obsidian, and enable **Note Modules** in **Settings → Community plugins**.
 
-Copy the `skills/note-modules/` folder into the skills directory used by your Agent. For Codex working inside a vault, for example:
+### Agent skill (installed automatically)
+
+When the plugin loads, it writes its bundled Agent skill into the vault's standard project skill folders:
 
 ```text
-<your-vault>/.agents/skills/note-modules/SKILL.md
+<your-vault>/.agents/skills/note-modules/SKILL.md   (Codex)
+<your-vault>/.claude/skills/note-modules/SKILL.md   (Claude Code)
 ```
+
+It updates those files automatically when the plugin loads. You can reinstall them from **Settings → Note Modules → Agent skill**, and reopen the in-app walkthrough from **Settings → Note Modules → Quick start guide** or the **Open quick start** button at the top of the Note Modules sidebar.
 
 The plugin itself does not call an AI service; your Agent creates and edits module files, and the plugin provides the runtime and safety checks.
 
 ## Quick start
 
-1. Install the plugin and the Agent skill.
+On first enable, the plugin opens a short **Quick start** guide.
+
+1. Open Claude Code or Codex at your vault folder (the plugin has already installed the skill in `.agents/skills` and `.claude/skills`).
 2. Ask your Agent to create a module, for example:
 
    > Create a reading focus module for this note. Track `pages_read` from 0 to 30 with a progress display, an “Add 1 page” button, a reset button, a 25-minute timer, and a checklist stored in `reading_preflight` as a list.
 
-3. The Agent saves `Note Modules/reading-focus.json`.
-4. Open the Note Modules sidebar, then drag the **Reading focus** card into a note.
+3. The Agent saves `Note Modules/reading-focus.json`. The card appears in the Note Modules sidebar automatically; there is nothing to import.
+4. Drag the **Reading focus** card into a note.
 5. Click **Add 1 page**: the note's `pages_read` frontmatter property updates and every bound display refreshes.
 
 A network-backed example:

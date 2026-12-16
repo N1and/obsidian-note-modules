@@ -1,11 +1,12 @@
 import { App, ItemView, MarkdownPostProcessorContext, MarkdownRenderChild, MarkdownView, Modal, Notice, Plugin, PluginSettingTab, requestUrl, sanitizeHTMLToDom, Setting, TFile, WorkspaceLeaf } from 'obsidian';
 import type { Editor } from 'obsidian';
 import { buildSourceRequest, countModuleBlocks, duplicateModule, ExternalDataAuth, ExternalDataDeclaration, ExternalDataSource, extractResponseField, ModuleBlockMoveResult, ModuleBlockRange, ModuleDefinition, moveModuleBlock, moveModuleBlockToLine, interpolateParams, isValidPropertyName, isModuleFilePath, MODULE_BLOCK_LANGUAGE, MODULE_FOLDER, moduleFilePath, parseModuleFile, removeModuleBlocks, sanitizeViewHtml, scopeCss, serializeModule, validateModule, ViewSpec } from './schema';
+import agentSkillText from '../skills/note-modules/SKILL.md';
 
 import { MessageKey, MessageParams, LanguagePreference, Locale, resolveLocale, translate, Translator } from './i18n';
 
 interface SourceConsent { endpoint: string; method: string; approvedAt: string }
-interface StoredData { secrets: Record<string, string>; consents: Record<string, SourceConsent>; moduleOrder: string[]; language: LanguagePreference }
+interface StoredData { secrets: Record<string, string>; consents: Record<string, SourceConsent>; moduleOrder: string[]; language: LanguagePreference; quickStartSeen: boolean }
 interface InstanceDragState {
   filePath: string;
   element: HTMLElement;
@@ -40,6 +41,11 @@ const INSTANCE_DRAG_MIME = 'application/x-note-module-instance';
 const MAX_NETWORK_RESPONSE_BYTES = 100 * 1024;
 const FETCH_TIMEOUT_MS = 15000;
 const PROPERTY_REFRESH_DEBOUNCE_MS = 250;
+const AGENT_SKILL_PATHS = [
+  '.agents/skills/note-modules/SKILL.md',
+  '.claude/skills/note-modules/SKILL.md'
+] as const;
+const AGENT_SKILL_EXAMPLE_PROMPT = 'Create a reading focus module for this note. Track pages_read from 0 to 30 with a progress display, an "Add 1 page" button, a reset button, a 25-minute timer, and a checklist stored in reading_preflight as a list.';
 
 function moduleBlock(moduleId: string) { return `\n\n\`\`\`${MODULE_BLOCK_LANGUAGE}\n${JSON.stringify({ id: moduleId })}\n\`\`\`\n`; }
 
@@ -182,7 +188,7 @@ interface SourcePreview {
 }
 
 export default class NoteModulesPlugin extends Plugin {
-  private data: StoredData = { secrets: {}, consents: {}, moduleOrder: [], language: 'auto' };
+  private data: StoredData = { secrets: {}, consents: {}, moduleOrder: [], language: 'auto', quickStartSeen: false };
   private fileModules: ModuleDefinition[] = [];
   private fileModulePaths = new Map<string, string>();
   private fileErrors: string[] = [];
@@ -254,8 +260,9 @@ export default class NoteModulesPlugin extends Plugin {
     if (Array.isArray(loaded?.moduleOrder)) {
       for (const id of loaded.moduleOrder) if (typeof id === 'string' && !moduleOrder.includes(id)) moduleOrder.push(id);
     }
-    this.data = { secrets, consents, moduleOrder, language: parseLanguagePreference(loaded?.language) };
+    this.data = { secrets, consents, moduleOrder, language: parseLanguagePreference(loaded?.language), quickStartSeen: loaded?.quickStartSeen === true };
     await this.refreshModuleFiles();
+    await this.ensureAgentSkill();
     this.registerEvent(this.app.vault.on('create', file => { if (isModuleFilePath(file.path)) void this.refreshModuleFiles(); }));
     this.registerEvent(this.app.vault.on('modify', file => { if (isModuleFilePath(file.path)) void this.refreshModuleFiles(); }));
     this.registerEvent(this.app.vault.on('delete', file => { if (isModuleFilePath(file.path)) void this.refreshModuleFiles(); }));
@@ -276,7 +283,14 @@ export default class NoteModulesPlugin extends Plugin {
     this.registerView(VIEW_TYPE, leaf => new ModuleManagerView(leaf, this));
     this.addSettingTab(new NoteModulesSettingTab(this.app, this));
     this.addRibbonIcon('dice', this.t('pluginName'), () => { void this.openManager(); });
-    this.app.workspace.onLayoutReady(() => { void this.openManager(); });
+    this.app.workspace.onLayoutReady(() => {
+      void this.openManager();
+      if (!this.data.quickStartSeen) {
+        this.data.quickStartSeen = true;
+        void this.persist().catch(() => undefined);
+        new QuickStartModal(this.app, this).open();
+      }
+    });
     const handleModuleBlock = (source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) => {
       const moduleId = parseModuleRefId(source);
       if (!moduleId) { el.createEl('p', { text: this.t('invalidModuleReference') }); return; }
@@ -299,6 +313,40 @@ export default class NoteModulesPlugin extends Plugin {
       await leaf.setViewState({ type: VIEW_TYPE, active: true });
     }
     await this.app.workspace.revealLeaf(leaf);
+  }
+
+  openQuickStart() {
+    new QuickStartModal(this.app, this).open();
+  }
+
+  private async ensureAdapterFolder(folder: string) {
+    const adapter = this.app.vault.adapter;
+    let current = '';
+    for (const part of folder.split('/').filter(Boolean)) {
+      current = current ? `${current}/${part}` : part;
+      if (!(await adapter.exists(current))) await adapter.mkdir(current);
+    }
+  }
+
+  async ensureAgentSkill(): Promise<{ written: string[]; failed: string[] }> {
+    const adapter = this.app.vault.adapter;
+    const written: string[] = [];
+    const failed: string[] = [];
+    for (const path of AGENT_SKILL_PATHS) {
+      try {
+        if (await adapter.exists(path)) {
+          const current = await adapter.read(path);
+          if (current.replace(/\r\n/g, '\n') === agentSkillText) continue;
+        }
+        const folder = path.slice(0, path.lastIndexOf('/'));
+        await this.ensureAdapterFolder(folder);
+        await adapter.write(path, agentSkillText);
+        written.push(path);
+      } catch {
+        failed.push(path);
+      }
+    }
+    return { written, failed };
   }
 
   async persist() { await this.saveData(this.data); }
@@ -1338,6 +1386,7 @@ class ModuleManagerView extends ItemView {
     root.empty();
     root.createEl('h3', { text: t('pluginName') });
     root.createEl('p', { text: t('sidebarDescription') });
+    root.createEl('button', { text: t('openQuickStart'), cls: 'note-modules-guide-button' }).addEventListener('click', () => { this.plugin.openQuickStart(); });
     const errors = this.plugin.moduleFileErrors();
     if (errors.length) root.createEl('p', { text: t('sidebarLoadErrors', { errors: errors.join('; ') }), cls: 'note-modules-hint' });
     root.createEl('h4', { text: t('yourModules') });
@@ -1517,9 +1566,28 @@ class NoteModulesSettingTab extends PluginSettingTab {
     containerEl.empty();
     new Setting(containerEl).setName(this.plugin.t('pluginName')).setHeading();
     this.displayLanguage(containerEl);
+    this.displayAgentSkill(containerEl);
     this.displaySecrets(containerEl);
     this.displayNetworkRequests(containerEl);
     this.displayApprovals(containerEl);
+  }
+
+  private displayAgentSkill(containerEl: HTMLElement) {
+    const t = this.plugin.t;
+    new Setting(containerEl).setName(t('agentSkill')).setHeading();
+    new Setting(containerEl)
+      .setName(t('agentSkillInstallName'))
+      .setDesc(t('agentSkillInstallDesc', { paths: AGENT_SKILL_PATHS.join(', ') }))
+      .addButton(button => button.setButtonText(t('installAgentSkill')).onClick(async () => {
+        const result = await this.plugin.ensureAgentSkill();
+        if (result.failed.length) new Notice(t('agentSkillInstallFailed', { paths: result.failed.join(', ') }));
+        else if (result.written.length) new Notice(t('agentSkillInstalledNotice', { paths: result.written.join(', ') }));
+        else new Notice(t('agentSkillUpToDate'));
+      }));
+    new Setting(containerEl)
+      .setName(t('quickStart'))
+      .setDesc(t('quickStartSettingsDesc'))
+      .addButton(button => button.setButtonText(t('openQuickStart')).onClick(() => this.plugin.openQuickStart()));
   }
 
   private displayLanguage(containerEl: HTMLElement) {
@@ -1711,6 +1779,31 @@ class NoteModulesSettingTab extends PluginSettingTab {
         }));
     }
   }
+}
+
+class QuickStartModal extends Modal {
+  constructor(app: App, private readonly plugin: NoteModulesPlugin) { super(app); }
+  override onOpen() {
+    const t = this.plugin.t;
+    this.setTitle(t('quickStartTitle'));
+    const { contentEl } = this;
+    contentEl.addClass('note-modules-quick-start');
+    contentEl.createEl('p', { text: t('quickStartIntro'), cls: 'note-modules-hint' });
+    const steps = contentEl.createEl('ol', { cls: 'note-modules-quick-start-steps' });
+    steps.createEl('li', { text: t('quickStartStepSkill', { paths: AGENT_SKILL_PATHS.join(', ') }) });
+    const agentStep = steps.createEl('li', { text: t('quickStartStepAgent') });
+    agentStep.createEl('pre', { cls: 'note-modules-quick-start-prompt' }).createEl('code', { text: AGENT_SKILL_EXAMPLE_PROMPT });
+    steps.createEl('li', { text: t('quickStartStepModule') });
+    steps.createEl('li', { text: t('quickStartStepUse') });
+    steps.createEl('li', { text: t('quickStartStepNetwork') });
+    const actions = contentEl.createDiv({ cls: 'note-modules-delete-actions' });
+    actions.createEl('button', { text: t('openModuleSidebar'), cls: 'mod-cta' }).addEventListener('click', () => {
+      this.close();
+      void this.plugin.openManager();
+    });
+    actions.createEl('button', { text: t('close') }).addEventListener('click', () => this.close());
+  }
+  override onClose() { this.contentEl.empty(); }
 }
 
 class FetchConsentModal extends Modal {

@@ -4,12 +4,12 @@
 
 **由 Agent 编写、原生融入笔记的 Obsidian 小应用。** 用自然语言描述一个小工作流，让 Agent 生成声明式模块文件，即可直接在笔记中使用——不必为每个工具单独装插件，无需代码审查，也没有导入步骤。
 
-Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在 vault 中 `Note Modules/` 目录下的模块。模块可以读写当前笔记的 frontmatter 属性、展示带样式的 HTML/CSS 界面、运行计时器，并在用户授权后调用显式声明的 HTTPS API。
+Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在 vault 中 `.note-modules/` 目录下的模块。模块可以读写当前笔记的 frontmatter 属性、展示带样式的 HTML/CSS 界面、运行计时器，并在用户授权后调用显式声明的 HTTPS API。
 
 ## 功能特性
 
 - **对 Agent 友好的创作方式** — 模块是以普通 JSON 文件形式存在，由 Agent 按照内置的 [Note Modules skill](../skills/note-modules/SKILL.md) 生成。
-- **自动加载** — 把 `Note Modules/<id>.json` 文件放进 vault，插件会自动校验并加载，无需导入弹窗。
+- **自动加载** — 把 `.note-modules/<id>.json` 文件放进 vault，插件会自动校验并加载，无需导入弹窗。该点开头目录不会显示在 Obsidian 文件列表中，插件会定时检查它的变化。
 - **自由发挥的 HTML + CSS 视图** — 可以自由编写允许范围内的 HTML 结构和带作用域的 CSS，而不必从固定控件类型中挑选。
 - **笔记属性绑定** — 通过输入框、清单、下拉选择、进度条和按钮读写顶层 YAML 属性；写入后同一实例内所有绑定元素同步刷新。
 - **固定行为协议** — 使用 `data-*` 属性实现属性绑定、递增/重置/切换、条件显示、计时器和网络结果展示；不执行任意 JavaScript。
@@ -23,7 +23,7 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 
 ## 工作原理
 
-1. 你的 Agent 将模块定义写入 `Note Modules/<id>.json`。
+1. 你的 Agent 将模块定义写入 `.note-modules/<id>.json`。
 2. Note Modules 校验文件，并将其显示在侧栏中。
 3. 把模块卡片拖入笔记，插入一个引用其 ID 的小型 `note-module` 代码块。
 4. 插件在笔记中渲染该模块，并绑定到该笔记的 frontmatter 属性。
@@ -58,7 +58,7 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 <你的vault>/.claude/skills/note-modules/SKILL.md   （Claude Code）
 ```
 
-插件每次加载时会自动保持这些文件为最新版本。可在 **Settings → Note Modules → Agent skill** 中重新安装；也可以在 **Settings → Note Modules → Quick start guide** 或侧栏顶部的 **Open quick start** 按钮中重新打开内置引导教程。
+插件每次加载时会自动保持这些文件为最新版本。可在 **Settings → Note Modules → Agent skill** 中重新安装；也可以在 **Settings → Note Modules → Quick start guide** 中重新打开内置引导教程。
 
 插件本身不调用 AI 服务；由你的 Agent 创建和编辑模块文件，插件提供运行时与安全检查。
 
@@ -71,7 +71,7 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 
    > 为这篇笔记创建一个阅读专注模块。用进度显示跟踪 `pages_read`（从 0 到 30），加一个"加 1 页"按钮和一个重置按钮，一个 25 分钟计时器，以及一个以列表形式保存在 `reading_preflight` 中的清单。
 
-3. Agent 保存 `Note Modules/reading-focus.json`。模块卡片会自动出现在 Note Modules 侧栏中，无需导入。
+3. Agent 保存 `.note-modules/reading-focus.json`。模块卡片会自动出现在 Note Modules 侧栏中，无需导入。
 4. 将 **Reading focus** 卡片拖进笔记。
 5. 点击 **Add 1 page**：笔记的 `pages_read` frontmatter 属性会更新，所有绑定的显示都会同步刷新。
 
@@ -124,7 +124,7 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 - 每个模块来源在首次请求前会弹出对话框，展示用途、真实 URL/请求体和发送字段。授权按"模块 + 来源"记住，直到 endpoint 或 method 变化，或你手动撤销。
 - 请求使用 Obsidian 的 `requestUrl` API，超时时间为 15 秒；超过 100 KB 的响应会被拒绝。只有声明的 `receives` 字段会暴露给视图。
 - 响应体必须是 JSON。
-- 模块定义位于 `Note Modules/*.json`；笔记数据保留在笔记 frontmatter 中；插件数据（`.obsidian/plugins/note-modules/data.json`）保存 API 密钥和授权记录。API 密钥以本地明文形式存放在该插件数据文件中，未单独加密，请避免把它同步到不受信任的位置。
+- 模块定义位于 `.note-modules/*.json`；笔记数据保留在笔记 frontmatter 中；插件数据（`.obsidian/plugins/note-modules/data.json`）保存 API 密钥和授权记录。API 密钥以本地明文形式存放在该插件数据文件中，未单独加密，请避免把它同步到不受信任的位置。
 - 本插件不含任何遥测，也不会扫描 vault 中的笔记内容。
 
 ## 模块格式

@@ -1,4 +1,4 @@
-export const MODULE_FOLDER = 'Note Modules';
+export const MODULE_FOLDER = '.note-modules';
 export const MODULE_BLOCK_LANGUAGE = 'note-module';
 const MODULE_FENCE = /^```note-module\s*$/;
 

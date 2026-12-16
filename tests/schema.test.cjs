@@ -136,10 +136,10 @@ test('interpolates params, builds requests and extracts declared response fields
   assert.equal(extractResponseField(payload, 'missing.path'), undefined);
 });
 test('builds module file paths in the auto-loaded folder', () => {
-  assert.equal(MODULE_FOLDER, 'Note Modules');
-  assert.equal(moduleFilePath('reading-1'), 'Note Modules/reading-1.json');
-  assert.equal(isModuleFilePath('Note Modules/reading-1.json'), true);
-  assert.equal(isModuleFilePath('Note Modules/nested/reading-1.json'), false);
+  assert.equal(MODULE_FOLDER, '.note-modules');
+  assert.equal(moduleFilePath('reading-1'), '.note-modules/reading-1.json');
+  assert.equal(isModuleFilePath('.note-modules/reading-1.json'), true);
+  assert.equal(isModuleFilePath('.note-modules/nested/reading-1.json'), false);
   assert.equal(isModuleFilePath('agent-generated-module.json'), false);
 });
 test('parses module files and rejects invalid JSON or schema', () => {

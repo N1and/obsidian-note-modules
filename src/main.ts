@@ -41,6 +41,7 @@ const INSTANCE_DRAG_MIME = 'application/x-note-module-instance';
 const MAX_NETWORK_RESPONSE_BYTES = 100 * 1024;
 const FETCH_TIMEOUT_MS = 15000;
 const PROPERTY_REFRESH_DEBOUNCE_MS = 250;
+const MODULE_POLL_INTERVAL_MS = 1500;
 const AGENT_SKILL_PATHS = [
   '.agents/skills/note-modules/SKILL.md',
   '.claude/skills/note-modules/SKILL.md'
@@ -192,6 +193,8 @@ export default class NoteModulesPlugin extends Plugin {
   private fileModules: ModuleDefinition[] = [];
   private fileModulePaths = new Map<string, string>();
   private fileErrors: string[] = [];
+  private moduleSignature = '';
+  private moduleRefreshing = false;
   instanceDrag: InstanceDragState | null = null;
   instanceDropTarget: HTMLElement | null = null;
   private instanceLineIndicator: HTMLElement | null = null;
@@ -269,6 +272,7 @@ export default class NoteModulesPlugin extends Plugin {
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       if (isModuleFilePath(file.path) || isModuleFilePath(oldPath)) void this.refreshModuleFiles();
     }));
+    this.registerInterval(window.setInterval(() => { void this.pollModuleFiles(); }, MODULE_POLL_INTERVAL_MS));
     this.registerEvent(this.app.workspace.on('editor-drop', (event, editor) => {
       if (event.defaultPrevented) return;
       const payload = event.dataTransfer?.getData(DRAG_MIME);
@@ -336,7 +340,7 @@ export default class NoteModulesPlugin extends Plugin {
       try {
         if (await adapter.exists(path)) {
           const current = await adapter.read(path);
-          if (current.replace(/\r\n/g, '\n') === agentSkillText) continue;
+          if (current.replace(/\r\n/g, '\n') === agentSkillText.replace(/\r\n/g, '\n')) continue;
         }
         const folder = path.slice(0, path.lastIndexOf('/'));
         await this.ensureAdapterFolder(folder);
@@ -419,7 +423,36 @@ export default class NoteModulesPlugin extends Plugin {
     });
   }
 
+  private async moduleFolderSignature(): Promise<string> {
+    const adapter = this.app.vault.adapter;
+    if (!(await adapter.exists(MODULE_FOLDER))) return '';
+    const listed = await adapter.list(MODULE_FOLDER);
+    const parts: string[] = [];
+    for (const path of listed.files.filter(isModuleFilePath).sort()) {
+      const stat = await adapter.stat(path);
+      parts.push(`${path}:${stat?.mtime ?? 0}:${stat?.size ?? 0}`);
+    }
+    return parts.join('|');
+  }
+
+  async pollModuleFiles() {
+    if (this.moduleRefreshing) return;
+    let signature: string;
+    try { signature = await this.moduleFolderSignature(); } catch { return; }
+    if (signature === this.moduleSignature) return;
+    await this.refreshModuleFiles();
+  }
+
   private async refreshModuleFiles() {
+    this.moduleRefreshing = true;
+    try {
+      await this.loadModuleFiles();
+    } finally {
+      this.moduleRefreshing = false;
+    }
+  }
+
+  private async loadModuleFiles() {
     const adapter = this.app.vault.adapter;
     const modules: ModuleDefinition[] = [];
     const paths = new Map<string, string>();
@@ -451,6 +484,7 @@ export default class NoteModulesPlugin extends Plugin {
     this.fileModules = modules;
     this.fileModulePaths = paths;
     this.fileErrors = errors;
+    try { this.moduleSignature = await this.moduleFolderSignature(); } catch { /* Keep the previous signature so the next poll retries. */ }
     for (const module of changed) this.emitState(module);
     this.renderManager();
   }
@@ -463,12 +497,11 @@ export default class NoteModulesPlugin extends Plugin {
 
   private async writeFileModule(module: ModuleDefinition) {
     const target = this.fileModulePaths.get(module.id) ?? moduleFilePath(module.id);
-    if (!(await this.app.vault.adapter.exists(MODULE_FOLDER))) await this.app.vault.createFolder(MODULE_FOLDER);
-    const content = serializeModule(module);
-    const existing = this.app.vault.getAbstractFileByPath(target);
-    if (existing instanceof TFile) await this.app.vault.modify(existing, content);
-    else await this.app.vault.create(target, content);
+    const adapter = this.app.vault.adapter;
+    await this.ensureAdapterFolder(MODULE_FOLDER);
+    await adapter.write(target, serializeModule(module));
     this.fileModulePaths.set(module.id, target);
+    try { this.moduleSignature = await this.moduleFolderSignature(); } catch { /* Keep the previous signature so the next poll retries. */ }
   }
 
   async setModuleActive(module: ModuleDefinition, active: boolean) {
@@ -1386,7 +1419,6 @@ class ModuleManagerView extends ItemView {
     root.empty();
     root.createEl('h3', { text: t('pluginName') });
     root.createEl('p', { text: t('sidebarDescription') });
-    root.createEl('button', { text: t('openQuickStart'), cls: 'note-modules-guide-button' }).addEventListener('click', () => { this.plugin.openQuickStart(); });
     const errors = this.plugin.moduleFileErrors();
     if (errors.length) root.createEl('p', { text: t('sidebarLoadErrors', { errors: errors.join('; ') }), cls: 'note-modules-hint' });
     root.createEl('h4', { text: t('yourModules') });

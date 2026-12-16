@@ -17,6 +17,7 @@ class PluginStub {
   addRibbonIcon() {}
   addSettingTab(tab) { this._settingTabs.push(tab); }
   registerMarkdownCodeBlockProcessor(name, callback) { this._codeBlockProcessors.set(name, callback); }
+  registerInterval(id) { return id; }
   async loadData() { return this._loadedData; }
   async saveData(data) { this._savedData = data; }
 }
@@ -139,7 +140,12 @@ class CSSStyleSheetStub {
   replaceSync(text) { this.cssText = text; }
 }
 dom.window.CSSStyleSheet = CSSStyleSheetStub;
-global.window = { setTimeout, clearTimeout, setInterval, clearInterval };
+const unrefInterval = (fn, ms, ...args) => {
+  const handle = setInterval(fn, ms, ...args);
+  if (handle && typeof handle.unref === 'function') handle.unref();
+  return handle;
+};
+global.window = { setTimeout, clearTimeout, setInterval: unrefInterval, clearInterval };
 global.document = { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} };
 
 const originalLoad = Module._load;
@@ -208,6 +214,10 @@ function createVault(root) {
       };
     },
     async read(vaultPath) { return fs.readFileSync(absolute(vaultPath), 'utf8'); },
+    async stat(vaultPath) {
+      const info = fs.statSync(absolute(vaultPath));
+      return { type: info.isFile() ? 'file' : 'folder', ctime: info.ctimeMs, mtime: info.mtimeMs, size: info.size };
+    },
     async write(vaultPath, data) { fs.mkdirSync(path.dirname(absolute(vaultPath)), { recursive: true }); fs.writeFileSync(absolute(vaultPath), data); },
     async remove(vaultPath) { fs.unlinkSync(absolute(vaultPath)); },
     async mkdir(vaultPath) { fs.mkdirSync(absolute(vaultPath), { recursive: true }); }
@@ -363,7 +373,7 @@ test('loads modules only from Note Modules files and ignores plugin data modules
 test('auto-loads, updates, duplicates and deletes module files in the Note Modules folder', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     fs.writeFileSync(path.join(moduleDir, 'reading-view.json'), JSON.stringify(readingView, null, 2));
@@ -382,7 +392,7 @@ test('auto-loads, updates, duplicates and deletes module files in the Note Modul
 
     const externalUpdate = { ...readingView, name: '更新后的阅读专注', active: true };
     fs.writeFileSync(path.join(moduleDir, 'reading-view.json'), JSON.stringify(externalUpdate, null, 2));
-    vault.emit('modify', new TFileStub('Note Modules/reading-view.json'));
+    vault.emit('modify', new TFileStub('.note-modules/reading-view.json'));
     await waitFor(() => plugin.moduleById('reading-view').name === '更新后的阅读专注', 'external file update');
 
     const container = createDomContainer();
@@ -396,7 +406,7 @@ test('auto-loads, updates, duplicates and deletes module files in the Note Modul
     assert.ok(fs.existsSync(path.join(moduleDir, `${copies[0].id}.json`)));
 
     fs.writeFileSync(path.join(moduleDir, 'broken-module.json'), '{ broken');
-    vault.emit('create', new TFileStub('Note Modules/broken-module.json'));
+    vault.emit('create', new TFileStub('.note-modules/broken-module.json'));
     await waitFor(() => plugin.moduleFileErrors().length === 1, 'invalid module error');
     assert.match(plugin.moduleFileErrors()[0], /invalid module JSON/);
 
@@ -412,7 +422,7 @@ test('auto-loads, updates, duplicates and deletes module files in the Note Modul
 test('reorders sidebar modules by dragging cards and persists the order', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-order-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     const makeModule = (id, name) => ({
@@ -472,7 +482,7 @@ test('reorders sidebar modules by dragging cards and persists the order', async 
 test('updates a view module name and description while preserving view markup', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-edit-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     fs.writeFileSync(path.join(moduleDir, 'reading-view.json'), JSON.stringify(readingView, null, 2));
@@ -498,7 +508,7 @@ test('renders view HTML with scoped CSS and binds form controls, actions and con
   const notices = global.__noteModuleNotices;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-view-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     fs.writeFileSync(path.join(moduleDir, 'reading-view.json'), JSON.stringify(readingView, null, 2));
@@ -614,7 +624,7 @@ test('declared network sources require approval and secrets, bind declared field
   };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-net-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     fs.writeFileSync(path.join(moduleDir, 'weather-view.json'), JSON.stringify(weatherView, null, 2));
@@ -696,7 +706,7 @@ test('reads location from note properties and refreshes weather when they change
   };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-location-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     const locationWeatherView = {
@@ -787,7 +797,7 @@ test('reads location from note properties and refreshes weather when they change
 test('updates existing network request declarations and resets approval only when endpoint or method changes', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-net-edit-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     fs.writeFileSync(path.join(moduleDir, 'weather-view.json'), JSON.stringify(weatherView, null, 2));
@@ -842,7 +852,7 @@ test('settings UI edits existing network requests and revokes approval when the 
   global.__noteModuleNotices = [];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-net-settings-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     fs.writeFileSync(path.join(moduleDir, 'weather-view.json'), JSON.stringify(weatherView, null, 2));
@@ -914,7 +924,7 @@ test('settings UI edits existing network requests and revokes approval when the 
 test('counts and removes module instance blocks when requested', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-delete-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(moduleDir, 'delete-target.json'), JSON.stringify({
       schemaVersion: 1, id: 'delete-target', name: 'Delete target', description: 'Delete test',
@@ -956,7 +966,7 @@ test('switches the interface between English and Simplified Chinese from setting
   global.__noteModuleNotices = [];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-i18n-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(root, 'note.md'), '');
     fs.writeFileSync(path.join(moduleDir, 'localized.json'), JSON.stringify({
@@ -1068,7 +1078,7 @@ function createEditorStub(initialText) {
 test('reorders module instances by dragging a handle within the note', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-instance-drag-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     for (const [id, name] of [['order-a', 'Alpha'], ['order-b', 'Beta']]) {
       fs.writeFileSync(path.join(moduleDir, `${id}.json`), JSON.stringify({
@@ -1136,7 +1146,7 @@ test('reorders module instances by dragging a handle within the note', async () 
 test('reorders module instances through the open Markdown editor when available', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-instance-editor-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(moduleDir, 'editor-a.json'), JSON.stringify({
       schemaVersion: 1, id: 'editor-a', name: 'Editor A', description: '', view: { html: '<p>A</p>' }, active: true, externalData: null
@@ -1171,7 +1181,7 @@ test('reorders module instances through the open Markdown editor when available'
 test('moves a module instance to an arbitrary line in the note editor', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-instance-line-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(moduleDir, 'line-a.json'), JSON.stringify({
       schemaVersion: 1, id: 'line-a', name: 'Line A', description: '', view: { html: '<p>A</p>' }, active: true, externalData: null
@@ -1202,7 +1212,7 @@ test('moves a module instance to an arbitrary line in the note editor', async ()
 test('drops a module instance onto plain note text at the pointer line', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-instance-free-drop-'));
   try {
-    const moduleDir = path.join(root, 'Note Modules');
+    const moduleDir = path.join(root, '.note-modules');
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.writeFileSync(path.join(moduleDir, 'free-a.json'), JSON.stringify({
       schemaVersion: 1, id: 'free-a', name: 'Free A', description: '', view: { html: '<p>A</p>' }, active: true, externalData: null
@@ -1328,7 +1338,7 @@ test('opens the quick start guide with skill paths and an example prompt', async
     assert.ok(text.includes('.agents/skills/note-modules/SKILL.md'));
     assert.ok(text.includes('.claude/skills/note-modules/SKILL.md'));
     assert.ok(text.includes('Create a reading focus module for this note.'));
-    assert.ok(text.includes('Note Modules/<id>.json'));
+    assert.ok(text.includes('.note-modules/<id>.json'));
     modal.close();
     assert.equal(modal.closed, true);
 
@@ -1336,7 +1346,33 @@ test('opens the quick start guide with skill paths and an example prompt', async
     const container = createDomContainer();
     const view = factory({ containerEl: container });
     view.render();
-    assert.ok(container.querySelector('.note-modules-guide-button'));
+    assert.equal(container.querySelector('.note-modules-guide-button'), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('detects externally written modules in the hidden folder by polling', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-poll-'));
+  try {
+    const moduleDir = path.join(root, '.note-modules');
+    fs.mkdirSync(moduleDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    const { plugin } = await createPlugin(root);
+    assert.equal(plugin.modules().length, 0);
+
+    const external = { ...readingView, id: 'external-module', name: '外部生成模块' };
+    fs.writeFileSync(path.join(moduleDir, 'external-module.json'), JSON.stringify(external, null, 2));
+    await plugin.pollModuleFiles();
+    assert.equal(plugin.moduleById('external-module').name, '外部生成模块');
+
+    fs.writeFileSync(path.join(moduleDir, 'external-module.json'), JSON.stringify({ ...external, name: '已更新模块' }, null, 2));
+    await plugin.pollModuleFiles();
+    assert.equal(plugin.moduleById('external-module').name, '已更新模块');
+
+    fs.unlinkSync(path.join(moduleDir, 'external-module.json'));
+    await plugin.pollModuleFiles();
+    assert.equal(plugin.moduleById('external-module'), undefined);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

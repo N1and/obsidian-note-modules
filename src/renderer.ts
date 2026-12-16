@@ -1,8 +1,9 @@
 import { MarkdownRenderChild, Notice, sanitizeHTMLToDom, TFile, requestUrl } from 'obsidian';
 import { buildSourceRequest, ExternalDataSource, extractResponseField, interpolateParams, isValidPropertyName, ModuleDefinition, scopeCss, sanitizeViewHtml, ViewSpec } from './schema';
-import { FETCH_TIMEOUT_MS, INSTANCE_DRAG_MIME, LANGUAGE_EVENT, MAX_NETWORK_RESPONSE_BYTES, PROPERTY_REFRESH_DEBOUNCE_MS, cloneValue, coerceAttributeValue, errorText, formatDisplayValue, formatTimer, parseAttributeNumber, parseTimerSeconds, resolveEditorLineDrop } from './shared';
+import { FETCH_TIMEOUT_MS, INSTANCE_DRAG_MIME, LANGUAGE_EVENT, MAX_NETWORK_RESPONSE_BYTES, PROPERTY_REFRESH_DEBOUNCE_MS, SCRIPT_SETTING_EVENT, cloneValue, coerceAttributeValue, errorText, formatDisplayValue, formatTimer, parseAttributeNumber, parseTimerSeconds, resolveEditorLineDrop } from './shared';
 import type { EditorLineDrop } from './shared';
 import { DeleteInstanceModal } from './modals';
+import ScriptSandbox from './script-runtime';
 import type NoteModulesPlugin from './plugin';
 
 export default class ModuleRenderer extends MarkdownRenderChild {
@@ -17,6 +18,7 @@ export default class ModuleRenderer extends MarkdownRenderChild {
   };
 
   private readonly onLanguage = () => this.render();
+  private readonly onScriptSetting = () => this.render();
   private noteDragDoc: Document | null = null;
   private readonly onNoteDragOver = (event: DragEvent) => this.handleNoteDragOver(event);
   private readonly onNoteDrop = (event: DragEvent) => this.handleNoteDrop(event);
@@ -31,10 +33,13 @@ export default class ModuleRenderer extends MarkdownRenderChild {
   private autoRefreshTimers = new Map<string, number>();
   private autoRefreshStarted = false;
   private viewSheets: Array<{ doc: Document; sheet: CSSStyleSheet }> = [];
+  private sandbox: ScriptSandbox | null = null;
+  private scriptErrorShown = false;
   constructor(container: HTMLElement, private readonly plugin: NoteModulesPlugin, private readonly file: TFile, module: ModuleDefinition, private readonly getSection: () => { lineStart: number; lineEnd: number } | null) { super(container); this.module = module; }
   override onload() {
     document.addEventListener(this.plugin.eventName(), this.onState);
     document.addEventListener(LANGUAGE_EVENT, this.onLanguage);
+    document.addEventListener(SCRIPT_SETTING_EVENT, this.onScriptSetting);
     this.registerEvent(this.plugin.app.metadataCache.on('changed', file => {
       if (file.path === this.file.path) this.syncFromFrontmatter();
     }));
@@ -42,10 +47,17 @@ export default class ModuleRenderer extends MarkdownRenderChild {
   override onunload() {
     document.removeEventListener(this.plugin.eventName(), this.onState);
     document.removeEventListener(LANGUAGE_EVENT, this.onLanguage);
+    document.removeEventListener(SCRIPT_SETTING_EVENT, this.onScriptSetting);
     this.detachNoteDropListeners();
     this.clearTimers();
     this.clearAutoRefresh();
     this.clearViewStyles();
+    this.clearSandbox();
+  }
+
+  private clearSandbox() {
+    this.sandbox?.destroy();
+    this.sandbox = null;
   }
 
   private clearViewStyles() {
@@ -101,6 +113,7 @@ export default class ModuleRenderer extends MarkdownRenderChild {
   private setValue(key: string, value: unknown) {
     this.values[key] = cloneValue(value);
     this.refresh(key);
+    this.sandbox?.pushNote(this.values);
   }
 
   private refresh(key: string) {
@@ -120,6 +133,7 @@ export default class ModuleRenderer extends MarkdownRenderChild {
     for (const key of this.refreshers.keys()) {
       if (!key.startsWith('net:') && JSON.stringify(previous[key]) !== JSON.stringify(next[key])) this.refresh(key);
     }
+    this.sandbox?.pushNote(this.values);
     const decl = this.module.externalData;
     if (!decl) return;
     const changed = new Set<string>();
@@ -172,6 +186,8 @@ export default class ModuleRenderer extends MarkdownRenderChild {
   render() {
     const root = this.containerEl;
     this.clearViewStyles();
+    this.clearSandbox();
+    this.scriptErrorShown = false;
     root.empty();
     this.clearTimers();
     this.clearAutoRefresh();
@@ -313,6 +329,15 @@ export default class ModuleRenderer extends MarkdownRenderChild {
   }
 
   private renderView(root: HTMLElement, view: ViewSpec) {
+    if (view.script) {
+      if (!this.plugin.allowScripts) {
+        const blocked = root.createDiv({ cls: 'note-modules-view note-modules-script-view' });
+        blocked.createEl('p', { text: this.plugin.t('scriptModuleDisabled'), cls: 'note-modules-script-disabled' });
+        return;
+      }
+      this.renderScriptView(root, view);
+      return;
+    }
     const scope = `note-modules-scope-${Math.random().toString(36).slice(2, 10)}`;
     if (view.css && view.css.trim()) this.applyViewStyles(root, scope, view.css);
     const viewEl = root.createDiv({ cls: `note-modules-view ${scope}` });
@@ -328,6 +353,33 @@ export default class ModuleRenderer extends MarkdownRenderChild {
       this.autoRefreshStarted = true;
       for (const source of decl.sources) void this.requestAndApplySource(source.name);
     }
+  }
+
+  private renderScriptView(root: HTMLElement, view: ViewSpec) {
+    const wrapper = root.createDiv({ cls: 'note-modules-view note-modules-script-view' });
+    const sandbox = new ScriptSandbox({
+      doc: root.ownerDocument,
+      container: wrapper,
+      view,
+      title: this.module.name,
+      themeElement: wrapper,
+      permissions: this.module.permissions ?? [],
+      readNote: () => ({ ...this.values }),
+      writeNote: (key, value) => this.writeProperty(key, value),
+      readStorage: async key => this.plugin.getScriptStorage(this.module.id, this.file.path, key),
+      writeStorage: (key, value) => this.plugin.setScriptStorage(this.module.id, this.file.path, key, value),
+      fetchSource: (sourceName, params) => this.requestSourceForScript(sourceName, params),
+      notify: message => new Notice(message),
+      onError: message => this.handleScriptError(message)
+    });
+    this.sandbox = sandbox;
+    sandbox.mount();
+  }
+
+  private handleScriptError(message: string) {
+    if (this.scriptErrorShown) return;
+    this.scriptErrorShown = true;
+    new Notice(this.plugin.t('scriptRuntimeError', { module: this.module.name, error: message }));
   }
 
   private isNetBindingDeclared(sourceName: string, path: string): boolean {
@@ -605,6 +657,69 @@ export default class ModuleRenderer extends MarkdownRenderChild {
       }
     }
     for (const state of states.values()) draw(state);
+  }
+
+  private async requestSourceForScript(sourceName: string, overrides?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const decl = this.plugin.moduleById(this.module.id)?.externalData ?? this.module.externalData;
+    if (!decl) throw new Error(this.plugin.t('noExternalData'));
+    const source = decl.sources.find(item => item.name === sourceName);
+    if (!source) throw new Error(this.plugin.t('sourceNotDeclared', { source: sourceName }));
+    const overrideValues = new Map<string, string>();
+    if (overrides) {
+      for (const [key, value] of Object.entries(overrides)) {
+        if (!source.sends.includes(key)) throw new Error(`Parameter "${key}" is not listed in sends for source "${sourceName}".`);
+        if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+          throw new Error(`Parameter "${key}" must be a string, number, or boolean.`);
+        }
+        const text = String(value);
+        if (text.length > 500) throw new Error(`Parameter "${key}" is longer than 500 characters.`);
+        overrideValues.set(key, text);
+      }
+    }
+    const params = interpolateParams(source.params, prop => overrideValues.has(prop) ? overrideValues.get(prop) : this.read(prop));
+    const request = buildSourceRequest(source, params);
+    if (!this.plugin.isSourceApproved(this.module.id, source)) {
+      const approved = await this.plugin.requestSourceApproval(this.module, source, {
+        method: request.method,
+        url: request.url,
+        body: request.body,
+        sends: [...source.sends],
+        receives: [...source.receives],
+        purpose: decl.purpose
+      });
+      if (!approved) throw new Error(this.plugin.t('networkNotApproved', { source: sourceName }));
+    }
+    const headers: Record<string, string> = { ...request.headers };
+    if (source.auth) {
+      const secret = this.plugin.getSecret(source.auth.secretRef);
+      if (!secret) throw new Error(this.plugin.t('missingSecret', { secret: source.auth.secretRef, source: source.name }));
+      headers[source.auth.name] = `${source.auth.prefix ?? ''}${secret}`;
+    }
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const response = await Promise.race([
+        requestUrl({
+          url: request.url,
+          method: request.method,
+          headers,
+          ...(request.body !== undefined ? { body: request.body } : {}),
+          throw: false
+        }),
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener('abort', () => reject(new Error(this.plugin.t('errorRequestTimeout'))), { once: true });
+        })
+      ]);
+      if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`);
+      if (response.arrayBuffer.byteLength > MAX_NETWORK_RESPONSE_BYTES) throw new Error(this.plugin.t('errorResponseTooLarge'));
+      let payload: unknown;
+      try { payload = JSON.parse(response.text); } catch { throw new Error(this.plugin.t('errorResponseNotJson')); }
+      const fields: Record<string, unknown> = {};
+      for (const path of source.receives) fields[path] = extractResponseField(payload, path);
+      return fields;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
   }
 
   private async handleFetchClick(sourceName: string, el: HTMLElement) {

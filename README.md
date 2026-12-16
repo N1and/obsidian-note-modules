@@ -2,9 +2,9 @@ English | [简体中文](docs/README.zh-CN.md)
 
 # Note Modules
 
-**Agent-authored, note-native mini apps for Obsidian.** Describe a small workflow in plain language, let your Agent write a declarative module file, and use it directly inside your notes — no separate plugin per tool, no code review, and no import step.
+**Agent-authored, note-native mini apps for Obsidian.** Describe a small workflow in plain language, let your Agent write a module file, and use it directly inside your notes — no separate plugin per tool, no code review, and no import step.
 
-Note Modules is a single Obsidian plugin that validates, renders, and runs modules saved in the vault's `.note-modules/` folder. Modules can read and write the current note's frontmatter properties, show styled HTML/CSS interfaces, run timers, and call explicitly declared HTTPS APIs with user approval.
+Note Modules is a single Obsidian plugin that validates, renders, and runs modules saved in the vault's `.note-modules/` folder. Modules can read and write the current note's frontmatter properties, show styled HTML/CSS interfaces, run timers, and call explicitly declared HTTPS APIs with user approval. Modules that need custom logic can include an optional sandboxed script, which stays disabled until you enable it in settings.
 
 ## Features
 
@@ -13,13 +13,14 @@ Note Modules is a single Obsidian plugin that validates, renders, and runs modul
 - **Built-in example module** — on first load the plugin adds `.note-modules/sample-location-weather.json`, an editable weather card that reads and writes note properties and calls Open-Meteo without an API key. Delete it like any other module; it is not recreated.
 - **Free-form HTML + CSS views** — write any allowed HTML structure and scoped CSS instead of choosing from fixed widget types.
 - **Note property binding** — read and write top-level YAML properties with inputs, checklists, selects, progress bars, and buttons. Writes stay in sync across every bound element in the instance.
-- **Fixed behavior protocol** — `data-*` attributes for property binding, increments/resets/toggles, conditional visibility, timers, and network results. No arbitrary JavaScript is executed.
+- **Fixed behavior protocol** — `data-*` attributes for property binding, increments/resets/toggles, conditional visibility, timers, and network results. Declarative views execute no JavaScript.
+- **Opt-in sandboxed scripts** — modules that need custom logic (state machines, auto-advancing timers, computed displays) can include `view.script` plus explicit `permissions` (`note.read`, `note.write`, `storage`). Scripts run only after you enable **Allow scripted modules** in settings, inside a sandboxed iframe with a strict CSP and a small `window.noteModules` API. When an Agent generates a scripted module, the skill tells it to prompt you to enable this setting.
 - **Declared network requests** — HTTPS sources with explicit endpoints, methods, parameters, response fields, optional header secrets, approval consent, timeout, size limits, and refresh throttling.
 - **Property-driven refresh** — use note properties in request parameters; changing those properties automatically refreshes the affected approved request.
 - **Settings editor for network requests** — adjust existing request declarations (endpoint, method, parameters, response fields, auth header, refresh behavior) from **Settings → Note Modules**.
 - **Sidebar library** — activate or deactivate modules, edit names and descriptions, duplicate, delete, reorder cards by dragging them within the sidebar, and drag active module cards into a note editor.
 - **Instance drag and drop** — drag a rendered instance by its header handle and drop it above or below another instance, or anywhere in the note's editable text (source / live preview) with a visible insertion line, to move its `note-module` block.
-- **Safe by construction** — HTML is allowlist-sanitized, CSS is scoped to each instance, unsafe CSS is rejected, and external requests require per-module consent before the first call.
+- **Safe by construction** — HTML is allowlist-sanitized, CSS is scoped to each instance, unsafe CSS is rejected, scripts are opt-in and isolated from Obsidian and the network, and external requests require per-module consent before the first call.
 - **Bilingual interface** — the sidebar, settings, dialogs, and notices support English and Simplified Chinese, following Obsidian automatically or via the language setting.
 
 ## How it works
@@ -29,10 +30,11 @@ Note Modules is a single Obsidian plugin that validates, renders, and runs modul
 3. Drag the module card into a note to insert a small `note-module` block referencing its ID.
 4. The plugin renders the module inside the note and binds it to that note's frontmatter properties.
 
-Module definitions contain only declarative data:
+Module definitions contain declarative data, plus optional sandboxed script support:
 
 - `view.html` / `view.css` — the interface
-- `data-bind`, `data-action`, `data-if`, `data-timer` — allowed interactions
+- `data-bind`, `data-action`, `data-if`, `data-timer` — allowed declarative interactions
+- `view.script` / `permissions` — optional sandboxed logic, enabled by the user in settings
 - `externalData` — optional declared network sources
 
 ## Using modules
@@ -87,6 +89,7 @@ The plugin itself does not call an AI service; your Agent creates and edits modu
 Open **Settings → Note Modules** for:
 
 - **Interface language** — English or Simplified Chinese for the sidebar, settings, dialogs, and notices, or Automatic to follow Obsidian's language.
+- **Allow scripted modules** — off by default. When enabled, modules with `view.script` run inside a sandboxed iframe using only their declared permissions and the `window.noteModules` API. While it is off, scripted instances show a notice pointing to this setting. Changing the toggle re-renders open instances immediately.
 - **API secrets** — values for `secretRef` entries used by header authentication. Secrets are stored in this vault's plugin data file and never written into module JSON.
 - **Network requests** — every request declared by a module, grouped by module. Modules start collapsed; click **Configure** to expand one at a time. You can edit:
   - purpose shown in the consent dialog
@@ -106,7 +109,8 @@ Network access is declaration-only:
 - Before the first request for each module source, a dialog shows the purpose, actual URL/body, and sent fields. Approval is remembered per module and source until the endpoint or method changes or you revoke it.
 - Requests use Obsidian's `requestUrl` API with a 15-second timeout; responses larger than 100 KB are rejected. Only declared `receives` fields are exposed to the view.
 - Response bodies must be JSON.
-- Module definitions live in `.note-modules/*.json`; note data stays in the note's frontmatter; plugin data (`.obsidian/plugins/note-modules/data.json`) stores API secrets and approvals. API secrets are stored locally in that plugin data file, not encrypted separately, so avoid syncing it to untrusted locations.
+- Module definitions live in `.note-modules/*.json`; note data stays in the note's frontmatter; plugin data (`.obsidian/plugins/note-modules/data.json`) stores API secrets, approvals, script storage, and settings. API secrets are stored locally in that plugin data file, not encrypted separately, so avoid syncing it to untrusted locations.
+- Scripted modules cannot reach the network or Obsidian directly: their iframe blocks network requests with `connect-src 'none'`, has no Obsidian or Node access, and talks only to the plugin through a per-instance token. Network calls go through the same declared and approved sources as declarative views; script storage is isolated per module and per note.
 - The plugin has no telemetry and does not scan vault notes for content.
 
 ## Module format
@@ -131,10 +135,11 @@ Every module is a JSON object with:
 - `id` uses lowercase letters, numbers, and hyphens, up to 64 characters.
 - `view.html` is sanitized with an allowlist; scripts, event handler attributes, forms, links, and external resources are rejected.
 - `view.css` is validated and automatically scoped to each rendered instance.
-- Allowed view behavior uses fixed `data-*` attributes documented in [the skill](skills/note-modules/SKILL.md).
+- Allowed declarative view behavior uses fixed `data-*` attributes documented in [the skill](skills/note-modules/SKILL.md).
+- `view.script` is optional and at most 30000 characters; `permissions` (only allowed with a script) lists any of `note.read`, `note.write`, `storage`. Script views keep valid `id` attributes for `getElementById`; declarative views strip them.
 - Legacy formats containing `components`, `habits`, or `propertyPath` are rejected and reported as invalid files in the sidebar.
 
-See the [Note Modules skill](skills/note-modules/SKILL.md) for the complete markup, binding, and `externalData` reference.
+See the [Note Modules skill](skills/note-modules/SKILL.md) for the complete markup, binding, script API, and `externalData` reference.
 
 ## Known limitations
 
@@ -143,6 +148,7 @@ See the [Note Modules skill](skills/note-modules/SKILL.md) for the complete mark
 - Network APIs must use HTTPS, return JSON, and keep responses within 100 KB.
 - One request source cannot chain a geocoding call into a weather call. Use coordinate properties or a single API that accepts the desired query.
 - The settings network editor adjusts existing requests; adding or removing sources is done in the module JSON by the Agent.
+- Scripted modules require **Allow scripted modules** to be enabled; scripts run only while an instance is rendered and cannot run background tasks outside it.
 - Mobile, callouts, and Bases rendering are unverified.
 
 ## Development
@@ -164,7 +170,7 @@ npm run build
 
 To test in a vault, copy `main.js`, `manifest.json`, and `styles.css` into `<vault>/.obsidian/plugins/note-modules/` and reload Obsidian.
 
-The unit tests use Node's test runner, `linkedom`, and stubbed Obsidian APIs; they cover schema validation, HTML/CSS sanitization and scoping, property bindings and actions, network declarations and consent flow, property-driven refresh, and module settings updates. A live network check is also included:
+The unit tests use Node's test runner, `linkedom`, and stubbed Obsidian APIs; they cover schema validation, HTML/CSS sanitization and scoping, property bindings and actions, network declarations and consent flow, property-driven refresh, module settings updates, script sandbox rendering, script permissions and API calls, script storage, and the opt-in script setting. A live network check is also included:
 
 ```bash
 node work/live-location-weather-test.cjs

@@ -3,7 +3,7 @@ import { isValidPropertyName, MODULE_BLOCK_LANGUAGE, type ModuleBlockRange, type
 import type { LanguagePreference } from './i18n';
 
 export interface SourceConsent { endpoint: string; method: string; approvedAt: string }
-export interface StoredData { secrets: Record<string, string>; consents: Record<string, SourceConsent>; moduleOrder: string[]; language: LanguagePreference; quickStartSeen: boolean; sampleModuleSeeded: boolean; exampleNoteSeeded: boolean }
+export interface StoredData { secrets: Record<string, string>; consents: Record<string, SourceConsent>; moduleOrder: string[]; scriptStorage: Record<string, Record<string, unknown>>; language: LanguagePreference; allowScripts: boolean; quickStartSeen: boolean; sampleModuleSeeded: boolean; exampleNoteSeeded: boolean }
 export interface InstanceDragState {
   filePath: string;
   element: HTMLElement;
@@ -33,6 +33,7 @@ export interface CodeMirrorView {
 export const VIEW_TYPE = 'note-modules-manager';
 export const MODULE_EVENT = 'note-modules-module-state';
 export const LANGUAGE_EVENT = 'note-modules-language-changed';
+export const SCRIPT_SETTING_EVENT = 'note-modules-script-setting-changed';
 export const DRAG_MIME = 'application/x-note-module';
 export const INSTANCE_DRAG_MIME = 'application/x-note-module-instance';
 export const MAX_NETWORK_RESPONSE_BYTES = 100 * 1024;

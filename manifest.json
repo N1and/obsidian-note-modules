@@ -1,7 +1,7 @@
 {
   "id": "note-modules",
   "name": "Note Modules",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "minAppVersion": "1.7.2",
   "description": "Author and run reusable declarative modules inside your notes.",
   "author": "N1and",

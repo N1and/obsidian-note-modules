@@ -1,9 +1,10 @@
 import { MarkdownPostProcessorContext, MarkdownView, Notice, Plugin, TFile, WorkspaceLeaf } from 'obsidian';
 import { countModuleBlocks, duplicateModule, ExternalDataDeclaration, ExternalDataSource, isModuleFilePath, MODULE_BLOCK_LANGUAGE, MODULE_FOLDER, ModuleBlockMoveResult, ModuleBlockRange, ModuleDefinition, moduleFilePath, moveModuleBlock, moveModuleBlockToLine, parseModuleFile, removeModuleBlocks, serializeModule, validateModule } from './schema';
+import { isScriptStorageKey, MAX_SCRIPT_STORAGE_KEYS } from './script-runtime';
 import agentSkillText from '../skills/note-modules/SKILL.md';
 import { SAMPLE_MODULE } from './sample-module';
 import { LanguagePreference, Locale, MessageKey, MessageParams, resolveLocale, translate } from './i18n';
-import { AGENT_SKILL_PATHS, DRAG_MIME, EXAMPLE_NOTE_PATH, LANGUAGE_EVENT, MODULE_EVENT, MODULE_POLL_INTERVAL_MS, VIEW_TYPE, applyEditorText, errorText, moduleBlock, modulePropertyPaths, parseLanguagePreference, parseModuleRefId } from './shared';
+import { AGENT_SKILL_PATHS, DRAG_MIME, EXAMPLE_NOTE_PATH, LANGUAGE_EVENT, MODULE_EVENT, MODULE_POLL_INTERVAL_MS, SCRIPT_SETTING_EVENT, VIEW_TYPE, applyEditorText, errorText, moduleBlock, modulePropertyPaths, parseLanguagePreference, parseModuleRefId } from './shared';
 import type { EditorLineDrop, InstanceDragState, SourceConsent, SourcePreview, StoredData } from './shared';
 import ModuleRenderer from './renderer';
 import ModuleManagerView from './manager-view';
@@ -12,7 +13,7 @@ import QuickStartTour from './tour';
 import { FetchConsentModal } from './modals';
 
 export default class NoteModulesPlugin extends Plugin {
-  private data: StoredData = { secrets: {}, consents: {}, moduleOrder: [], language: 'auto', quickStartSeen: false, sampleModuleSeeded: false, exampleNoteSeeded: false };
+  private data: StoredData = { secrets: {}, consents: {}, moduleOrder: [], scriptStorage: {}, language: 'auto', allowScripts: false, quickStartSeen: false, sampleModuleSeeded: false, exampleNoteSeeded: false };
   private tour: QuickStartTour | null = null;
   private fileModules: ModuleDefinition[] = [];
   private fileModulePaths = new Map<string, string>();
@@ -70,6 +71,14 @@ export default class NoteModulesPlugin extends Plugin {
 
   get locale(): Locale { return resolveLocale(this.data.language); }
   get languagePreference(): LanguagePreference { return this.data.language; }
+  get allowScripts(): boolean { return this.data.allowScripts; }
+  async setAllowScripts(value: boolean) {
+    if (this.data.allowScripts === value) return;
+    this.data.allowScripts = value;
+    await this.persist();
+    document.dispatchEvent(new CustomEvent(SCRIPT_SETTING_EVENT));
+    this.renderManager();
+  }
   t = (key: MessageKey, params?: MessageParams): string => translate(this.locale, key, params);
 
   override async onload() {
@@ -90,7 +99,24 @@ export default class NoteModulesPlugin extends Plugin {
     if (Array.isArray(loaded?.moduleOrder)) {
       for (const id of loaded.moduleOrder) if (typeof id === 'string' && !moduleOrder.includes(id)) moduleOrder.push(id);
     }
-    this.data = { secrets, consents, moduleOrder, language: parseLanguagePreference(loaded?.language), quickStartSeen: loaded?.quickStartSeen === true, sampleModuleSeeded: loaded?.sampleModuleSeeded === true, exampleNoteSeeded: loaded?.exampleNoteSeeded === true };
+    const scriptStorage: Record<string, Record<string, unknown>> = {};
+    if (loaded?.scriptStorage && typeof loaded.scriptStorage === 'object' && !Array.isArray(loaded.scriptStorage)) {
+      for (const [scope, entries] of Object.entries(loaded.scriptStorage)) {
+        if (!scope.includes('::') || !entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
+        const clean: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(entries)) {
+          if (!isScriptStorageKey(key)) continue;
+          try {
+            const json = JSON.stringify(value);
+            if (json !== undefined) clean[key] = JSON.parse(json);
+          } catch {
+            /* Skip storage values that are no longer serializable. */
+          }
+        }
+        if (Object.keys(clean).length) scriptStorage[scope] = clean;
+      }
+    }
+    this.data = { secrets, consents, moduleOrder, scriptStorage, language: parseLanguagePreference(loaded?.language), allowScripts: loaded?.allowScripts === true, quickStartSeen: loaded?.quickStartSeen === true, sampleModuleSeeded: loaded?.sampleModuleSeeded === true, exampleNoteSeeded: loaded?.exampleNoteSeeded === true };
     await this.refreshModuleFiles();
     await this.ensureAgentSkill();
     await this.ensureSampleModule();
@@ -336,6 +362,22 @@ export default class NoteModulesPlugin extends Plugin {
     else delete this.data.secrets[ref];
     await this.persist();
   }
+  getScriptStorage(moduleId: string, filePath: string, key: string): unknown {
+    const scope = this.data.scriptStorage[`${moduleId}::${filePath}`];
+    if (!scope || !Object.prototype.hasOwnProperty.call(scope, key)) return null;
+    return scope[key];
+  }
+  async setScriptStorage(moduleId: string, filePath: string, key: string, value: unknown) {
+    const scopeKey = `${moduleId}::${filePath}`;
+    const scope = this.data.scriptStorage[scopeKey] ?? {};
+    if (!Object.prototype.hasOwnProperty.call(scope, key) && Object.keys(scope).length >= MAX_SCRIPT_STORAGE_KEYS) {
+      throw new Error(`Storage limit reached: at most ${MAX_SCRIPT_STORAGE_KEYS} keys per module and note.`);
+    }
+    scope[key] = value;
+    this.data.scriptStorage[scopeKey] = scope;
+    await this.persist();
+  }
+
   private consentKey(moduleId: string, sourceName: string) { return `${moduleId}::${sourceName}`; }
   isSourceApproved(moduleId: string, source: ExternalDataSource): boolean {
     const consent = this.data.consents[this.consentKey(moduleId, source.name)];
@@ -545,6 +587,9 @@ export default class NoteModulesPlugin extends Plugin {
     let changed = false;
     for (const key of Object.keys(this.data.consents)) {
       if (key.startsWith(`${module.id}::`)) { delete this.data.consents[key]; changed = true; }
+    }
+    for (const key of Object.keys(this.data.scriptStorage)) {
+      if (key.startsWith(`${module.id}::`)) { delete this.data.scriptStorage[key]; changed = true; }
     }
     if (changed) await this.persist();
     this.emitState({ ...module, active: false });

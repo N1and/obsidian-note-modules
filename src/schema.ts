@@ -5,6 +5,9 @@ const MODULE_FENCE = /^```note-module\s*$/;
 export const MODULE_PROPERTY_RE = /^[\p{L}\p{N}_-]+$/u;
 export const MAX_VIEW_HTML = 20000;
 export const MAX_VIEW_CSS = 12000;
+export const MAX_VIEW_SCRIPT = 30000;
+export type ScriptPermission = 'note.read' | 'note.write' | 'storage';
+const SCRIPT_PERMISSIONS = new Set<string>(['note.read', 'note.write', 'storage']);
 const MAX_PARAM_VALUE = 500;
 const RESERVED_HEADER_NAMES = new Set(['host', 'cookie', 'content-length', 'origin', 'referer', 'connection', 'upgrade-insecure-requests']);
 
@@ -201,6 +204,7 @@ function frontmatterClosingLine(lines: string[]): number {
 export interface ViewSpec {
   html: string;
   css?: string;
+  script?: string;
 }
 
 export interface ExternalDataAuth {
@@ -232,6 +236,7 @@ export interface ModuleDefinition {
   name: string;
   description?: string;
   view: ViewSpec;
+  permissions?: ScriptPermission[];
   externalData: ExternalDataDeclaration | null;
   active: boolean;
 }
@@ -324,6 +329,7 @@ function validateView(value: unknown): value is ViewSpec {
   const view = value as Partial<ViewSpec>;
   if (typeof view.html !== 'string' || view.html.trim().length === 0 || view.html.length > MAX_VIEW_HTML) return false;
   if (view.css !== undefined && (typeof view.css !== 'string' || view.css.length > MAX_VIEW_CSS || !isSafeCss(view.css))) return false;
+  if (view.script !== undefined && (typeof view.script !== 'string' || view.script.trim().length === 0 || view.script.length > MAX_VIEW_SCRIPT)) return false;
   if (!isSafeViewHtmlSource(view.html)) return false;
   return sanitizeViewHtml(view.html).trim().length > 0;
 }
@@ -391,7 +397,7 @@ function findTagEnd(html: string, start: number): number {
   return -1;
 }
 
-function sanitizeAttributes(tag: string, rawAttrs: Array<{ name: string; value: string }>): string {
+function sanitizeAttributes(tag: string, rawAttrs: Array<{ name: string; value: string }>, allowIds: boolean): string {
   const allowedTagAttrs = TAG_ATTRS[tag];
   const out: string[] = [];
   const seen = new Set<string>();
@@ -399,6 +405,12 @@ function sanitizeAttributes(tag: string, rawAttrs: Array<{ name: string; value: 
     const rawName = attr.name.toLowerCase();
     if (!rawName || seen.has(rawName)) continue;
     if (rawName.startsWith('on')) continue;
+    if (rawName === 'id' && allowIds) {
+      if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(attr.value)) continue;
+      seen.add(rawName);
+      out.push(`id="${escapeAttribute(attr.value)}"`);
+      continue;
+    }
     if (rawName === 'style') {
       if (!isSafeInlineStyle(attr.value)) continue;
       seen.add(rawName);
@@ -434,7 +446,8 @@ function findDropTagEnd(html: string, name: string, from: number): number {
   return from + match.index + match[0].length;
 }
 
-export function sanitizeViewHtml(html: string): string {
+export function sanitizeViewHtml(html: string, options: { allowIds?: boolean } = {}): string {
+  const allowIds = options.allowIds === true;
   const out: string[] = [];
   const stack: string[] = [];
   let i = 0;
@@ -477,7 +490,7 @@ export function sanitizeViewHtml(html: string): string {
     const attrs = parseAttributes(inner.replace(/\/\s*$/, ''));
     i = tagEnd + 1;
     if (!ALLOWED_HTML_TAGS.has(name)) continue;
-    const attrText = sanitizeAttributes(name, attrs);
+    const attrText = sanitizeAttributes(name, attrs, allowIds);
     if (selfClosing || VOID_HTML_TAGS.has(name)) {
       out.push(VOID_HTML_TAGS.has(name) ? `<${name}${attrText}>` : `<${name}${attrText} />`);
       continue;
@@ -731,14 +744,27 @@ function validateExternalData(value: unknown): value is ExternalDataDeclaration 
   return true;
 }
 
+function validatePermissions(value: unknown, hasScript: boolean): value is ScriptPermission[] | undefined {
+  if (value === undefined) return true;
+  if (!hasScript || !Array.isArray(value) || value.length > SCRIPT_PERMISSIONS.size) return false;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string' || !SCRIPT_PERMISSIONS.has(item) || seen.has(item)) return false;
+    seen.add(item);
+  }
+  return true;
+}
+
 export function validateModule(value: unknown): value is ModuleDefinition {
   if (!value || typeof value !== 'object') return false;
   const m = value as Partial<ModuleDefinition> & Record<string, unknown>;
   if ('habits' in m || 'propertyPath' in m || 'components' in m) return false;
   const externalValid = m.externalData === null || validateExternalData(m.externalData);
+  const viewValid = validateView(m.view);
+  const hasScript = Boolean(m.view && typeof m.view === 'object' && typeof (m.view as Partial<ViewSpec>).script === 'string');
   return m.schemaVersion === 1 && typeof m.id === 'string' && /^[a-z0-9-]{1,64}$/.test(m.id) &&
     typeof m.name === 'string' && m.name.length <= 80 && (m.description === undefined || (typeof m.description === 'string' && m.description.length <= 240)) &&
-    validateView(m.view) && externalValid && typeof m.active === 'boolean';
+    viewValid && validatePermissions(m.permissions, hasScript) && externalValid && typeof m.active === 'boolean';
 }
 
 export function duplicateModule(module: ModuleDefinition, id: string): ModuleDefinition {
@@ -747,6 +773,7 @@ export function duplicateModule(module: ModuleDefinition, id: string): ModuleDef
     id,
     name: `${module.name} (copy)`,
     view: { ...module.view },
+    permissions: module.permissions ? [...module.permissions] : undefined,
     externalData: module.externalData ? structuredClone(module.externalData) : null,
     active: true
   };

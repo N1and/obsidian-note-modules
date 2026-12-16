@@ -59,6 +59,27 @@ test('rejects unsafe CSS', () => {
   assert.equal(isSafeCss('.x { width: expression(alert(1)); }'), false);
   assert.equal(validateModule({ ...viewModule, view: { ...viewModule.view, css: '.x { background: url(https://example.com/a.png); }' } }), false);
 });
+test('accepts scripted modules with declared permissions and validates script limits', () => {
+  const scripted = {
+    ...viewModule,
+    view: { ...viewModule.view, script: 'document.body.dataset.ready = "1";' },
+    permissions: ['note.read', 'note.write', 'storage']
+  };
+  assert.equal(validateModule(scripted), true);
+  assert.equal(validateModule({ ...scripted, permissions: undefined }), true);
+  assert.equal(validateModule({ ...scripted, permissions: [] }), true);
+  assert.equal(validateModule({ ...viewModule, permissions: ['note.read'] }), false);
+  assert.equal(validateModule({ ...scripted, permissions: ['note.read', 'note.read'] }), false);
+  assert.equal(validateModule({ ...scripted, permissions: ['admin'] }), false);
+  assert.equal(validateModule({ ...scripted, permissions: ['note.read', 'note.write', 'storage', 'note.read'] }), false);
+  assert.equal(validateModule({ ...scripted, view: { ...scripted.view, script: '   ' } }), false);
+  assert.equal(validateModule({ ...scripted, view: { ...scripted.view, script: 'x'.repeat(30001) } }), false);
+  const copy = duplicateModule(scripted, 'scripted-copy');
+  assert.notEqual(copy.permissions, scripted.permissions);
+  assert.deepEqual(copy.permissions, scripted.permissions);
+  assert.equal(copy.view.script, scripted.view.script);
+  assert.notEqual(copy.view, scripted.view);
+});
 test('sanitizes view HTML with an allowlist', () => {
   const dirty = '<div class="card" onclick="x()" id="evil"><script>alert(1)</script><img src="https://example.com/a.png" alt="x"><span data-bind="pages_read" style="color: red">2 &lt; 3</span><input type="number" min="0" value="2" onchange="x()"><svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"></circle><foreignObject><div>x</div></foreignObject></svg><a href="javascript:alert(1)">link</a></div>';
   const clean = sanitizeViewHtml(dirty);

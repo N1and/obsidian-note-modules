@@ -61,6 +61,23 @@
   margin-top: 0.5em;
 }
 
+.note-modules-script-view {
+  margin-top: 0.5em;
+}
+
+.note-modules-script-frame {
+  width: 100%;
+  border: 0;
+  display: block;
+  background: transparent;
+}
+
+.note-modules-script-disabled {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-smaller);
+}
+
 .note-modules-module p {
   color: var(--text-muted);
   margin-bottom: 0;

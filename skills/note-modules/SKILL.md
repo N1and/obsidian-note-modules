@@ -1,32 +1,34 @@
 ---
 name: note-modules
-description: Turn an Obsidian user's plain-language request for a small interactive note workflow into a declarative module for the Note Modules plugin, including reading and editing existing modules in the vault's `.note-modules` folder. Use whenever they want a note-native checklist, form, progress view, timer, styled card, weather panel, or other small workflow widget, or want to view, simplify, or extend an existing module. Modules use declarative HTML plus CSS and data-* bindings saved as `.note-modules/<id>.json`; never generate executable JavaScript.
+description: Turn an Obsidian user's plain-language request for a small interactive note workflow into a Note Modules module, including reading and editing existing modules in the vault's `.note-modules` folder. Use whenever they want a note-native checklist, form, progress view, timer, styled card, weather panel, state machine, Pomodoro or other small workflow widget, or want to view, simplify, or extend an existing module. Modules are saved as `.note-modules/<id>.json` with HTML and CSS plus either declarative `data-*` bindings or an optional sandboxed `view.script`; never put `<script>` tags or event handler attributes in `view.html`.
 ---
 
 # Note Modules Module Authoring
 
-The user only describes the outcome they want. You turn that request into a reusable, declarative module definition that the Note Modules plugin validates, sanitizes, renders, and manages automatically. Do not ask the user to design a schema, hand-write JSON, or import anything.
+The user only describes the outcome they want. You turn that request into a reusable module definition that the Note Modules plugin validates, sanitizes, renders, and manages automatically. Do not ask the user to design a schema, hand-write JSON, or import anything.
 
-Every module must use `view` (HTML plus optional CSS). The legacy `habits`, `propertyPath`, and `components` fields are removed entirely; module files containing them are treated as invalid. When you encounter such a legacy file, rewrite it using `view` while keeping its `id`, `name`, and other metadata. Modules are loaded only from `.note-modules/*.json`; the plugin's `data.json` stores only API secrets and network approvals, not modules. On first load the plugin seeds one example module at `.note-modules/sample-location-weather.json` that shows note-property inputs (`weather_place`, `weather_latitude`, `weather_longitude`) driving a no-key Open-Meteo request, plus a ready-to-try note `Note Modules Example.md` with those properties prefilled; use them as references and do not recreate them if the user deleted them.
+Every module must use `view` (HTML plus optional CSS). The legacy `habits`, `propertyPath`, and `components` fields are removed entirely; module files containing them are treated as invalid. When you encounter such a legacy file, rewrite it using `view` while keeping its `id`, `name`, and other metadata. Modules are loaded only from `.note-modules/*.json`; the plugin's `data.json` stores only API secrets, network approvals, and script storage, not modules. On first load the plugin seeds one example module at `.note-modules/sample-location-weather.json` that shows note-property inputs (`weather_place`, `weather_latitude`, `weather_longitude`) driving a no-key Open-Meteo request, plus a ready-to-try note `Note Modules Example.md` with those properties prefilled; use them as references and do not recreate them if the user deleted them.
+
+For simple property bindings, forms, timers, and network panels, use the declarative `data-*` protocol below. When the user asks for custom logic the declarative protocol cannot express (for example a Pomodoro timer that auto-advances between phases, a state machine, computed displays, custom keyboard behavior, or multi-step interactions), put the logic in `view.script` and declare the capabilities it needs in `permissions`. Scripted modules run in an isolated sandbox described under "Scripted modules".
 
 ## Authoring steps
 
-1. Understand the goal, choose a concise module name and description, and write the interface as one `view.html` fragment (with optional `view.css`).
+1. Understand the goal, choose a concise module name and description, and write the interface as one `view.html` fragment (with optional `view.css` and optional `view.script`).
 2. Prefer reusing property names the user explicitly provides. When reading or writing a property whose name the user did not specify, choose a clear top-level YAML property name and briefly mention it in your reply. Do not scan the vault or guess note structure.
 3. Produce a JSON object matching the format below. New modules use a unique lowercase ASCII slug ID and set `active` to `true`.
 4. Save the module JSON at `.note-modules/<id>.json` relative to the vault root (`.note-modules` is a hidden dot-folder; include hidden folders when listing it): the file must contain only a single JSON object (UTF-8, no code fences or extra prose). Create the folder if it does not exist. When modifying an existing module, keep its original `id` and overwrite the corresponding JSON file; see "Viewing and editing existing modules". The plugin reads and validates that folder automatically, so the user never imports anything in the sidebar.
-5. Briefly explain the module's purpose, property bindings, external data (if any), and the saved path, then include the complete `json` code block. Do not claim that the plugin has loaded or rendered the module or that you actually clicked through it; only the plugin runtime reads module files. You may explain the plugin's interaction contract: after a successful write, every control bound to the same property immediately shows the new value. Reply in the user's language.
+5. Briefly explain the module's purpose, property bindings, script behavior and permissions (if any), external data (if any), and the saved path, then include the complete `json` code block. If the module uses `view.script`, explicitly tell the user that scripts are disabled by default and they must turn on **Settings → Note Modules → Allow scripted modules** (Chinese UI: **允许脚本模块**) before the module can run. Do not claim that the plugin has loaded or rendered the module or that you actually clicked through it; only the plugin runtime reads module files. You may explain the plugin's interaction contract: after a successful write, every control bound to the same property immediately shows the new value, and scripted views can subscribe to note changes. Reply in the user's language.
 
 ## Presentation layer: HTML and CSS
 
-`view.html` is an HTML fragment inserted inside a module instance, and `view.css` is an optional stylesheet. Both are presentation only; behavior must use the fixed `data-*` protocol below.
+`view.html` is an HTML fragment inserted inside a module instance, `view.css` is an optional stylesheet, and `view.script` is an optional sandboxed script. In declarative views (no `view.script`), behavior must use the fixed `data-*` protocol below. In scripted views, the script controls behavior through `window.noteModules` and the declarative bindings are not wired automatically (though `data-*` attributes remain available as selectors).
 
-- `view.html` is at most 20000 characters; `view.css` is at most 12000 characters.
+- `view.html` is at most 20000 characters; `view.css` is at most 12000 characters; `view.script` is at most 30000 characters.
 - Allowed tags: `div section article header footer main aside nav p span h1-h6 ul ol li dl dt dd label strong em b i u s small mark code pre blockquote kbd sub sup hr br figure figcaption table/thead/tbody/tfoot/tr/th/td details/summary`; form controls `input` (`type` may only be `text`, `number`, `checkbox`, `radio`, `range`), `select/option/optgroup`, `button` (`type="button"`), `progress`, `meter`; and read-only `svg` graphics tags (`svg g path circle rect line polyline polygon ellipse text tspan defs linearGradient radialGradient stop title desc`).
 - Forbidden tags: `script`, `style`, `iframe`, `object`, `embed`, `link`, `meta`, `base`, `form`, `img`, `video`, `audio`, `source`, `track`, `canvas`, `template`, `math`, `foreignObject`, `textarea`.
-- Forbidden attributes: any `on*` event attribute, `href`, `src`, `xlink:href`, `action`, `formaction`, `srcdoc`, `id`. Allowed: `class`, `title`, `hidden`, `role`, `tabindex`, `aria-*`, `data-*`, safe inline `style`, and each tag's own presentation attributes (such as `min/max/step/placeholder/checked/disabled` on `input`, `max/value` on `progress`, and SVG geometry/color attributes).
+- Forbidden attributes: any `on*` event attribute, `href`, `src`, `xlink:href`, `action`, `formaction`, `srcdoc`. `id` is stripped from declarative views; when `view.script` is present, `id` values matching `[A-Za-z_][A-Za-z0-9_-]{0,63}` are kept so the script can address elements. Allowed: `class`, `title`, `hidden`, `role`, `tabindex`, `aria-*`, `data-*`, safe inline `style`, and each tag's own presentation attributes (such as `min/max/step/placeholder/checked/disabled` on `input`, `max/value` on `progress`, and SVG geometry/color attributes).
 - CSS forbids `@import`, `url(...)`, `expression(...)`, `javascript:`, `behavior:`, `position: fixed`. The plugin automatically scopes styles to the current instance (prepending the instance scope to each selector), so write plain CSS like `.card { ... }` without inventing prefixes; do not try to write global `html` or `body` styles. `@media` and `@keyframes` are supported.
-- Colors, font sizes, and borders must use Obsidian theme variables so both light and dark themes stay readable; never hard-code light backgrounds or dark text. Common variables: `--background-primary`, `--background-secondary`, `--background-modifier-border`, `--text-normal`, `--text-muted`, `--text-accent`, `--interactive-accent`, `--interactive-accent-hover`, `--radius-m`, `--font-interface`, `--font-monospace`, `--font-smaller`.
+- Colors, font sizes, and borders must use Obsidian theme variables so both light and dark themes stay readable; never hard-code light backgrounds or dark text. Common variables: `--background-primary`, `--background-secondary`, `--background-modifier-border`, `--text-normal`, `--text-muted`, `--text-accent`, `--interactive-accent`, `--interactive-accent-hover`, `--radius-m`, `--font-interface`, `--font-monospace`, `--font-smaller`. For scripted views, the plugin copies these common variables and other theme variables into the iframe; use the same variables.
 - Do not load external fonts, images, CDNs, or network resources; use inline SVG or plain CSS/Unicode text for icons.
 - Layouts must work in a narrow sidebar: prefer `display: flex; flex-wrap: wrap; gap: ...;`, use percentage/fluid widths, and avoid fixed widths above 100%. Every `button` must include `type="button"`.
 
@@ -71,6 +73,106 @@ So buttons give visible feedback, pair `increment`, `reset`, `set`, and `toggle`
 - Control buttons: `data-action="timer-toggle"` and `data-action="timer-reset"`, using the same `data-timer-key` (defaults to `default` when omitted).
 - Optional labels: `data-label-start="Start"`, `data-label-pause="Pause"`, `data-label-resume="Resume"`, and `data-message="Timer finished"` (put on the `timer-toggle` button).
 - Timers live only inside the current rendered instance and are not written to note properties; reopening or re-rendering the note resets them to the initial duration.
+
+## Scripted modules
+
+Use `view.script` only when the declarative `data-*` protocol cannot express the behavior (for example auto-advancing Pomodoro phases, state machines, computed displays, or custom interactions). A scripted view replaces declarative bindings: `data-bind`, `data-action`, `data-if`, and `data-timer` are not wired automatically, though `data-*` attributes remain available as selectors. **Scripts are disabled by default.** The user must enable **Settings → Note Modules → Allow scripted modules** (Chinese UI: **允许脚本模块**); when you generate a scripted module, always tell the user to enable that setting, because until then the plugin shows a disabled notice instead of running the script.
+
+### Permissions
+
+`permissions` is a top-level array that may contain `"note.read"`, `"note.write"`, and `"storage"` (at most these three, no duplicates). It is allowed only when `view.script` is present; a module with `permissions` but no script is rejected. Each script API call fails with an error when its permission is missing:
+
+- `note.read`: `note.get` and `note.onChange`.
+- `note.write`: `note.set`.
+- `storage`: `storage.get` and `storage.set`.
+
+Network access has no separate permission name: it is controlled by declaring `externalData.sources` and the user's approval dialog. `notify` needs no permission. Omit `permissions` (or use `[]`) when the script only renders UI.
+
+### Sandbox and `window.noteModules` API
+
+The script runs inside a sandboxed `iframe` (`sandbox="allow-scripts"`, opaque origin) with a strict CSP: no network access, no external resources, no Obsidian or Node APIs, and no `localStorage`. The frame exposes only the async `window.noteModules` API, which communicates with the plugin through `postMessage`:
+
+- `await noteModules.note.get('property')`: reads a top-level note property; returns `null` when missing. Property names follow the same rules as `data-bind` (letters, numbers, `_`, `-`; no dots or spaces). Requires `note.read`.
+- `await noteModules.note.set('property', value)`: writes a top-level note property. `value` must be JSON-serializable and serialized at most 10000 bytes; resolves to `true`. Requires `note.write`.
+- `noteModules.note.onChange(listener)`: calls `listener(values)` with a snapshot of all top-level note properties whenever the note's values change; returns an unsubscribe function. Requires `note.read`.
+- `await noteModules.storage.get(key)` / `await noteModules.storage.set(key, value)`: per-module and per-note persistent JSON storage that survives reopening Obsidian (kept in plugin data, not in the note). Requires `storage`. Keys match `[A-Za-z0-9_.-]{1,100}` and cannot be `__proto__`, `prototype`, or `constructor`; values are JSON-serializable and at most 16384 bytes; at most 50 keys per module + note. Use this for timers, phases, rounds, and other state that must survive re-rendering.
+- `await noteModules.fetch(sourceName, params?)`: requests a source declared in the module's `externalData` with the same approval dialog, secret handling, 15-second timeout, 100 KB size limit, JSON requirement, and `receives` field filtering as declarative fetches. Returns an object keyed by the source's `receives` paths. `params` is optional; each key must be listed in that source's `sends`, each value must be a string, number, or boolean (max 500 characters), and it overrides the matching `{note.<property>}` value for this request only. Every request still goes through Obsidian's request layer, so the iframe stays offline. `refresh.onOpen` and the manual throttle apply only to declarative views; scripted views call `noteModules.fetch` themselves (for example on startup when every `sends` property is present).
+- `await noteModules.notify(message)`: shows an Obsidian Notice; messages are limited to 500 characters.
+
+### Script rules and limits
+
+- Plain browser JavaScript only (no modules, no imports, no build step). Put behavior in `view.script` (at most 30000 characters) as a normal JSON string. Never put `<script>`, inline `on*` handlers, or JavaScript URLs in `view.html`.
+- The script executes after the sanitized HTML and the API bootstrap are ready. Address elements with `document.getElementById('...')` (or `querySelector`); `id` values matching `[A-Za-z_][A-Za-z0-9_-]{0,63}` are preserved only in scripted views.
+- No `fetch`/`XMLHttpRequest`, `localStorage`, `document.cookie`, `window.parent` access, or external URLs; use `noteModules.fetch` for declared sources and `noteModules.storage` for persistence. Do not use `eval`-based tricks to escape the sandbox.
+- Use `setInterval`/`setTimeout` and DOM event listeners inside the script. The plugin measures content height automatically and resizes the iframe; avoid fixed pixel heights and large internal scrolling areas.
+- State in memory resets on re-render; restore it from `storage` or note properties on startup when needed. Uncaught errors and unhandled rejections surface once as an error Notice; there is no useful console output for the user.
+- Use Obsidian CSS variables for colors and borders, as in declarative views. The plugin copies common theme variables into the iframe.
+
+### Scripted module example
+
+A single-module Pomodoro that switches Focus/Break automatically, persists progress in `storage`, and counts completed focus rounds in a note property:
+
+```js
+var phases = [{ name: 'Focus', seconds: 25 * 60 }, { name: 'Break', seconds: 5 * 60 }];
+var phaseEl = document.getElementById('phase');
+var clockEl = document.getElementById('clock');
+var toggleEl = document.getElementById('toggle');
+var index = 0;
+var remaining = phases[0].seconds;
+var running = false;
+var timer = null;
+
+function render() {
+  phaseEl.textContent = phases[index].name;
+  var m = String(Math.floor(remaining / 60)).padStart(2, '0');
+  var s = String(remaining % 60).padStart(2, '0');
+  clockEl.textContent = m + ':' + s;
+  toggleEl.textContent = running ? 'Pause' : (remaining < phases[index].seconds ? 'Resume' : 'Start');
+}
+
+function save() {
+  noteModules.storage.set('state', { index: index, remaining: remaining }).catch(function () {});
+}
+
+function completePhase() {
+  if (phases[index].name === 'Focus') {
+    noteModules.note.get('pomodoro_done').then(function (done) {
+      return noteModules.note.set('pomodoro_done', (Number(done) || 0) + 1);
+    }).catch(function () {});
+  }
+  index = (index + 1) % phases.length;
+  remaining = phases[index].seconds;
+  running = false;
+  clearInterval(timer);
+  noteModules.notify(phases[index].name);
+  save();
+  render();
+}
+
+function tick() {
+  remaining -= 1;
+  if (remaining <= 0) { completePhase(); return; }
+  render();
+}
+
+toggleEl.addEventListener('click', function () {
+  running = !running;
+  clearInterval(timer);
+  if (running) timer = setInterval(tick, 1000);
+  render();
+  save();
+});
+
+noteModules.storage.get('state').then(function (state) {
+  if (state && typeof state.index === 'number' && typeof state.remaining === 'number') {
+    index = state.index % phases.length;
+    remaining = state.remaining;
+  }
+  render();
+});
+```
+
+The matching module metadata uses `"permissions": ["note.read", "note.write", "storage"]`; the HTML defines `id="phase"`, `id="clock"`, and `id="toggle"`; `view.css` styles `.phase`, `.clock`, and the buttons. In your reply, remind the user to enable **Allow scripted modules** before using it.
 
 ## External data and network requests
 
@@ -126,7 +228,7 @@ Rules:
 When the user explicitly asks to view, modify, simplify, or extend an existing module (including copies made from the plugin sidebar), you may read module JSON under the vault root's `.note-modules/` folder; there is no need to search other notes or the whole vault. The user may also have adjusted network requests in **Settings → Note Modules**; always treat the module JSON's current contents as truth and do not overwrite it from remembered older declarations.
 
 1. List `.note-modules/*.json` and read candidates; identify the target using the name, purpose, content differences, or modification time the user mentioned. When several modules have the same or very similar names (e.g. the original and a `(copy)` duplicate), describe each candidate's name, `id`, and key differences and ask the user to confirm before editing; never assume the original module should change.
-2. Keep the target file's `id`, saved path, and all untouched fields: preserve `schemaVersion`, `name`, `description`, `active`, `externalData`, `view.html`, `view.css`, and unrelated bindings. Only add, remove, or change what the user asked for; for example, to remove a countdown, delete the `data-timer` element and its related buttons and clean up bindings no longer used. If the `description` mentions a feature that was removed or changed, update the description and mention it in your reply.
+2. Keep the target file's `id`, saved path, and all untouched fields: preserve `schemaVersion`, `name`, `description`, `active`, `externalData`, `view.html`, `view.css`, `view.script`, `permissions`, and unrelated bindings. Only add, remove, or change what the user asked for; for example, to remove a countdown, delete the `data-timer` element and its related buttons and clean up bindings no longer used. If the `description` mentions a feature that was removed or changed, update the description and mention it in your reply.
 3. Do not create a second module file just to edit, do not rename the file, do not overwrite the original module at the same time, and do not apply edits meant for a copy to the original. Unless the user explicitly asks to delete the whole module, overwrite only the target JSON file; for module deletion, direct the user to the plugin sidebar (which asks whether to also remove matching instance blocks from notes). For name-only or description-only changes, you may suggest the user use the sidebar's Edit button; edit the module file yourself when the interface or bindings need to change.
 4. Write back the complete module JSON (UTF-8 single object, no code fences), and self-check that `view.html` / `view.css` satisfy the allowlists and `externalData` follows the declaration rules. If removing content leaves `view.html` empty, explain that a module needs at least visible content and ask whether to delete the module or keep placeholder content.
 5. Legacy-format modules (containing `habits`, `propertyPath`, or `components`) are no longer supported and the plugin lists them as invalid files. When the user asks to modify such a file, rewrite it with an equivalent `view` interface and overwrite the original file (keeping the original `id`, `name`, `description`, and other metadata); for example, replace an old habit checklist with `data-bind` plus `data-item` checkboxes and progress text.
@@ -134,11 +236,11 @@ When the user explicitly asks to view, modify, simplify, or extend an existing m
 
 ## Security boundaries
 
-- Produce JSON data only. Modules may contain only declarative HTML/CSS and the fixed `data-*` binding protocol; never generate JavaScript, event handler attributes (`on*`), `<script>`, `<style>`, `<iframe>`, external resource URLs, plugin code, or shell commands.
-- Deliver module definitions only via `.note-modules/<id>.json`; do not edit `.obsidian/plugins/note-modules/data.json`, plugin files, or note files. Only the plugin runtime performs property writes and approved network requests.
+- Produce JSON data only. Modules may contain declarative HTML/CSS with the fixed `data-*` binding protocol, or, when declarative bindings cannot express the behavior, an optional sandboxed `view.script` with matching `permissions`; never put `<script>`, `on*` event handler attributes, `<style>`, `<iframe>`, external resource URLs, plugin code, or shell commands in `view.html`.
+- Deliver module definitions only via `.note-modules/<id>.json`; do not edit `.obsidian/plugins/note-modules/data.json`, plugin files, or note files. Only the plugin runtime performs property writes and approved network requests; scripts cannot access Obsidian, the vault, the network, or the note except through the documented `noteModules` API and declared permissions.
 - Apart from reading module JSON under `.note-modules/` when viewing or editing existing modules, do not search the vault, read notes, or inspect frontmatter unless the user explicitly selects a note or property context and asks for it. Write only the target module file; do not modify other files.
 - Never write API secrets, passwords, tokens, or personal sensitive information into module JSON; when needed, have the user enter them in plugin settings.
-- If a request exceeds what the current HTML/CSS and binding protocol can express (for example arbitrary script logic, invoking Obsidian commands, or local file access), explain the limitation and split the request into parts the current schema can express; do not pretend to support it.
+- If a request exceeds what HTML/CSS, `data-*`, and the sandboxed `view.script` API can express (for example invoking Obsidian commands, local file access, arbitrary network endpoints, or background work outside the rendered instance), explain the limitation instead of pretending to support it.
 
 ## JSON format
 
@@ -187,9 +289,10 @@ Constraints:
 
 - `schemaVersion` is `1`; `id` is 1 to 64 characters matching `^[a-z0-9-]+$`.
 - `name` is at most 80 characters; `description` is optional, at most 240 characters.
-- `view.html` is non-empty and at most 20000 characters; `view.css` is optional and at most 12000 characters.
+- `view.html` is non-empty and at most 20000 characters; `view.css` is optional and at most 12000 characters; `view.script` is optional, non-empty when present, and at most 30000 characters.
+- `permissions` is optional, only allowed when `view.script` is present, and is an array of unique values from `note.read`, `note.write`, `storage`.
 - `externalData` is `null` or an object matching the external data declaration format above.
 - `active` is a boolean; new modules use `true`.
 - Do not include `habits`, `propertyPath`, or `components` fields, or the module will be treated as invalid.
 
-The plugin validates and sanitizes module files, rejecting definitions with forbidden tags/attributes, risky CSS, invalid property names, undeclared network fields, or oversized content. It never executes model-generated JavaScript. The first network request still requires explicit user approval in a dialog.
+The plugin validates and sanitizes module files, rejecting definitions with forbidden tags/attributes, risky CSS, invalid property names, undeclared network fields, or oversized content. Declarative views never execute JavaScript; scripted views run only after the user enables **Allow scripted modules** in plugin settings, inside a sandboxed iframe with a strict CSP and explicit permissions. The first network request, whether from a declarative `fetch` action or `noteModules.fetch`, still requires explicit user approval in a dialog.

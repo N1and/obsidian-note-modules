@@ -157,7 +157,23 @@ const unrefInterval = (fn, ms, ...args) => {
   return handle;
 };
 global.window = { setTimeout, clearTimeout, setInterval: unrefInterval, clearInterval };
-global.document = { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} };
+const documentListeners = new Map();
+global.document = {
+  addEventListener(type, listener) {
+    if (!documentListeners.has(type)) documentListeners.set(type, []);
+    documentListeners.get(type).push(listener);
+  },
+  removeEventListener(type, listener) {
+    const listeners = documentListeners.get(type);
+    if (!listeners) return;
+    const index = listeners.indexOf(listener);
+    if (index >= 0) listeners.splice(index, 1);
+  },
+  dispatchEvent(event) {
+    for (const listener of [...(documentListeners.get(event.type) ?? [])]) listener(event);
+    return true;
+  }
+};
 
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
@@ -165,6 +181,9 @@ Module._load = function (request, parent, isMain) {
   return originalLoad.apply(this, arguments);
 };
 const NoteModulesPlugin = require('../work/plugin.cjs').default;
+const scriptRuntime = require('../work/script-runtime.cjs');
+const ScriptSandbox = scriptRuntime.default;
+const { executeScriptCall } = scriptRuntime;
 Module._load = originalLoad;
 
 function createElementStub(tag = 'div') {
@@ -1688,6 +1707,318 @@ test('does not overwrite an existing module with the sample id', async () => {
     assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).name, 'My custom module');
     assert.equal(plugin.moduleById('sample-location-weather').name, 'My custom module');
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const scriptedModule = {
+  schemaVersion: 1,
+  id: 'pomodoro-script',
+  name: '番茄钟',
+  description: '使用沙箱脚本实现的番茄钟。',
+  view: {
+    html: '<div class="pomodoro"><span id="clock">25:00</span><button type="button" id="toggle">开始专注</button></div>',
+    css: '.pomodoro { border: 1px solid var(--background-modifier-border); padding: 12px; }',
+    script: 'var clock = document.getElementById("clock"); document.getElementById("toggle").addEventListener("click", function () { clock.textContent = "focus"; });'
+  },
+  permissions: ['note.read', 'note.write', 'storage'],
+  active: true,
+  externalData: null
+};
+
+test('scripted modules stay disabled until the user enables scripts and then render immediately', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-script-'));
+  try {
+    const moduleDir = path.join(root, '.note-modules');
+    fs.mkdirSync(moduleDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    fs.writeFileSync(path.join(moduleDir, 'pomodoro-script.json'), JSON.stringify(scriptedModule, null, 2));
+    fs.writeFileSync(path.join(moduleDir, 'invalid-permissions.json'), JSON.stringify({
+      schemaVersion: 1, id: 'invalid-permissions', name: 'Bad permissions',
+      view: { html: '<p>x</p>', script: '1' }, permissions: ['admin'], active: true, externalData: null
+    }, null, 2));
+    fs.writeFileSync(path.join(moduleDir, 'permissions-without-script.json'), JSON.stringify({
+      schemaVersion: 1, id: 'permissions-without-script', name: 'No script',
+      view: { html: '<p>x</p>' }, permissions: ['note.read'], active: true, externalData: null
+    }, null, 2));
+
+    const { plugin } = await createPlugin(root);
+    assert.equal(plugin.moduleById('invalid-permissions'), undefined);
+    assert.equal(plugin.moduleById('permissions-without-script'), undefined);
+    assert.equal(plugin.moduleFileErrors().length, 2);
+    assert.equal(plugin.allowScripts, false);
+
+    const container = createDomContainer();
+    mountModule(plugin, container, 'pomodoro-script');
+    assert.equal(container.querySelector('iframe'), null, 'scripts are not rendered while disabled');
+    assert.ok(container.querySelector('.note-modules-script-disabled'));
+    assert.ok(container.textContent.includes(plugin.t('scriptModuleDisabled')));
+
+    await plugin.setAllowScripts(true);
+    const iframe = container.querySelector('iframe');
+    assert.ok(iframe, 'newly enabled scripts re-render the mounted instance');
+    assert.equal(container.querySelector('.note-modules-script-disabled'), null);
+    assert.equal(iframe.getAttribute('sandbox'), 'allow-scripts');
+    assert.equal(iframe.getAttribute('sandbox').includes('allow-same-origin'), false);
+    const srcdoc = iframe.getAttribute('srcdoc') ?? iframe.srcdoc;
+    assert.ok(srcdoc.includes('Content-Security-Policy'));
+    assert.ok(srcdoc.includes("default-src 'none'"));
+    assert.ok(srcdoc.includes("connect-src 'none'"));
+    assert.ok(/script-src 'nonce-[A-Za-z0-9]+'/.test(srcdoc));
+    assert.ok(srcdoc.includes('__noteModules'));
+    assert.ok(srcdoc.includes('id="clock"'));
+    assert.ok(srcdoc.includes('addEventListener("click"'));
+    assert.ok(srcdoc.includes('.note-modules-view.note-modules-scope-'));
+    assert.ok(srcdoc.includes('.pomodoro {'));
+
+    await plugin.setAllowScripts(false);
+    assert.equal(container.querySelector('iframe'), null, 'disabling scripts removes the sandbox');
+    assert.ok(container.querySelector('.note-modules-script-disabled'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scripted modules are opt-in from settings', async () => {
+  global.__noteModuleNotices = [];
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-script-setting-'));
+  try {
+    const moduleDir = path.join(root, '.note-modules');
+    fs.mkdirSync(moduleDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    fs.writeFileSync(path.join(moduleDir, 'pomodoro-script.json'), JSON.stringify(scriptedModule, null, 2));
+
+    const { plugin } = await createPlugin(root);
+    const tab = plugin._settingTabs[0];
+    const items = tab.getSettingDefinitions().filter(definition => definition.type === 'group').flatMap(group => group.items);
+    const scriptItem = items.find(item => item.name === 'Allow scripted modules');
+    assert.ok(scriptItem, 'declarative settings expose the script toggle');
+    assert.ok(scriptItem.desc.includes('Off by default'));
+
+    SettingStub.instances = [];
+    scriptItem.render(new SettingStub());
+    const toggle = SettingStub.instances.at(-1).components.find(component => component.kind === 'toggle');
+    assert.equal(toggle.value, false);
+
+    const factory = plugin._viewFactories.get('note-modules-manager');
+    const sidebar = factory({ containerEl: createDomContainer() });
+    sidebar.render();
+    assert.equal(sidebar.contentEl.textContent.includes('Allow scripted modules'), false, 'sidebar does not show the script toggle or hint');
+
+    await toggle.onChangeCallback(true);
+    assert.equal(plugin.allowScripts, true);
+    assert.equal(plugin._savedData.allowScripts, true);
+    assert.ok(global.__noteModuleNotices.includes('Scripted modules are enabled.'));
+
+    SettingStub.instances = [];
+    tab.display();
+    const imperative = SettingStub.instances.find(setting => setting.name === 'Allow scripted modules');
+    assert.ok(imperative, 'imperative settings rendering also shows the script toggle');
+    const imperativeToggle = imperative.components.find(component => component.kind === 'toggle');
+    assert.equal(imperativeToggle.value, true);
+    await imperativeToggle.onChangeCallback(false);
+    assert.equal(plugin.allowScripts, false);
+    assert.ok(global.__noteModuleNotices.includes('Scripted modules are disabled.'));
+
+    await plugin.setAllowScripts(true);
+    const { app } = createApp(root, {});
+    const reloaded = new NoteModulesPlugin(app, { id: 'note-modules' });
+    reloaded._loadedData = plugin._savedData;
+    await reloaded.onload();
+    assert.equal(reloaded.allowScripts, true, 'the script toggle persists across reloads');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('script bridge validates frame origin token, permissions and API calls', async () => {
+  const posted = [];
+  const calls = [];
+  const errors = [];
+  const container = createDomContainer();
+  const host = {
+    doc: dom.document,
+    container,
+    view: scriptedModule.view,
+    title: scriptedModule.name,
+    themeElement: container,
+    permissions: ['note.read', 'note.write', 'storage'],
+    readNote: () => ({ pages_read: 2 }),
+    writeNote: async (key, value) => { calls.push(['note.set', key, value]); return true; },
+    readStorage: async key => (key === 'state' ? { phase: 'focus' } : null),
+    writeStorage: async (key, value) => { calls.push(['storage.set', key, value]); },
+    fetchSource: async (sourceName, params) => { calls.push(['fetch', sourceName, params]); return { 'current.temperature_2m': 12 }; },
+    notify: message => { calls.push(['notify', message]); },
+    onError: message => { errors.push(message); }
+  };
+  const sandbox = new ScriptSandbox(host);
+  const fakeContentWindow = { postMessage(message) { posted.push(message); } };
+  const fakeIframe = { contentWindow: fakeContentWindow, setCssStyles(styles) { this.styles = styles; }, remove() { this.removed = true; } };
+  sandbox.iframe = fakeIframe;
+  sandbox.token = 'test-token';
+  const dispatch = data => sandbox.handleMessage({ source: fakeContentWindow, data });
+
+  dispatch({ __noteModules: true, token: 'wrong-token', type: 'call', id: 1, method: 'notify', args: ['ignored'] });
+  dispatch({ __noteModules: true, token: 'test-token', type: 'call', id: 2, method: 'note.get', args: ['pages_read'] });
+  await waitFor(() => posted.some(message => message.id === 2), 'note.get result');
+  const getResult = posted.find(message => message.id === 2);
+  assert.equal(getResult.ok, true);
+  assert.equal(getResult.value, 2);
+  assert.equal(getResult.token, 'test-token');
+  assert.equal(posted.some(message => message.id === 1), false);
+
+  dispatch({ __noteModules: true, token: 'test-token', type: 'call', id: 3, method: 'note.set', args: ['pages_read', 3] });
+  await waitFor(() => posted.some(message => message.id === 3), 'note.set result');
+  assert.deepEqual(calls[0], ['note.set', 'pages_read', 3]);
+  assert.equal(posted.find(message => message.id === 3).ok, true);
+
+  host.permissions = ['note.read'];
+  dispatch({ __noteModules: true, token: 'test-token', type: 'call', id: 4, method: 'note.set', args: ['pages_read', 4] });
+  await waitFor(() => posted.some(message => message.id === 4), 'permission denial result');
+  const denied = posted.find(message => message.id === 4);
+  assert.equal(denied.ok, false);
+  assert.ok(denied.error.includes('note.write'));
+
+  dispatch({ __noteModules: true, token: 'test-token', type: 'call', id: 5, method: 'fetch', args: ['Open-Meteo', { latitude: 40 }] });
+  await waitFor(() => posted.some(message => message.id === 5), 'fetch result');
+  assert.deepEqual(posted.find(message => message.id === 5).value, { 'current.temperature_2m': 12 });
+  assert.deepEqual(calls[calls.length - 1], ['fetch', 'Open-Meteo', { latitude: 40 }]);
+
+  dispatch({ __noteModules: true, token: 'test-token', type: 'resize', height: 345 });
+  assert.equal(fakeIframe.styles.height, '345px');
+  dispatch({ __noteModules: true, token: 'test-token', type: 'error', message: 'boom' });
+  assert.deepEqual(errors, ['boom']);
+
+  sandbox.pushNote({ pages_read: 5 });
+  const noteMessage = posted.find(message => message.type === 'note');
+  assert.deepEqual(noteMessage.values, { pages_read: 5 });
+  host.permissions = [];
+  sandbox.pushNote({ pages_read: 6 });
+  assert.equal(posted.filter(message => message.type === 'note').length, 1);
+  sandbox.destroy();
+  assert.equal(fakeIframe.removed, true);
+});
+
+test('script API enforces permissions, validates values and forwards declared network sources', async () => {
+  const calls = [];
+  const storage = { state: { phase: 'focus' } };
+  const context = {
+    permissions: ['note.read', 'note.write', 'storage'],
+    readNote: () => ({ pages_read: 2, title: 'Reading' }),
+    writeNote: async (key, value) => { calls.push(['note.set', key, value]); return true; },
+    readStorage: async key => (Object.prototype.hasOwnProperty.call(storage, key) ? storage[key] : null),
+    writeStorage: async (key, value) => { storage[key] = value; calls.push(['storage.set', key, value]); },
+    fetchSource: async (sourceName, params) => { calls.push(['fetch', sourceName, params]); return { 'current.temperature_2m': 12 }; },
+    notify: message => { calls.push(['notify', message]); }
+  };
+  assert.equal(await executeScriptCall(context, 'note.get', ['pages_read']), 2);
+  assert.equal(await executeScriptCall(context, 'note.get', ['missing']), null);
+  await assert.rejects(executeScriptCall(context, 'note.get', ['bad.prop']), /property names/);
+  assert.equal(await executeScriptCall(context, 'note.set', ['pages_read', 3]), true);
+  assert.deepEqual(calls[0], ['note.set', 'pages_read', 3]);
+  assert.deepEqual(await executeScriptCall(context, 'storage.get', ['state']), { phase: 'focus' });
+  await executeScriptCall(context, 'storage.set', ['state', { phase: 'break' }]);
+  assert.deepEqual(storage.state, { phase: 'break' });
+  await assert.rejects(executeScriptCall(context, 'storage.get', ['__proto__']), /Storage keys/);
+  await assert.rejects(executeScriptCall(context, 'storage.set', ['state', 'x'.repeat(17000)]), /larger/);
+  assert.equal(await executeScriptCall(context, 'notify', ['done']), null);
+  assert.deepEqual(calls[calls.length - 1], ['notify', 'done']);
+  await assert.rejects(executeScriptCall(context, 'notify', ['x'.repeat(501)]), /limited/);
+  assert.deepEqual(await executeScriptCall(context, 'fetch', ['Open-Meteo', { latitude: 39.9 }]), { 'current.temperature_2m': 12 });
+  assert.deepEqual(calls[calls.length - 1], ['fetch', 'Open-Meteo', { latitude: 39.9 }]);
+  await assert.rejects(executeScriptCall(context, 'fetch', ['Open-Meteo', 'bad']), /params must be/);
+
+  const readOnly = { ...context, permissions: ['note.read'] };
+  await assert.rejects(executeScriptCall(readOnly, 'note.set', ['pages_read', 1]), /Permission "note.write"/);
+  await assert.rejects(executeScriptCall(readOnly, 'storage.get', ['state']), /Permission "storage"/);
+  await assert.rejects(executeScriptCall(context, 'unknown', []), /Unknown script API/);
+});
+
+test('persists script storage per module and note and clears it with the module', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-script-storage-'));
+  try {
+    const moduleDir = path.join(root, '.note-modules');
+    fs.mkdirSync(moduleDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    fs.writeFileSync(path.join(moduleDir, 'pomodoro-script.json'), JSON.stringify(scriptedModule, null, 2));
+    const { plugin } = await createPlugin(root, {}, { scriptStorage: { 'pomodoro-script::note.md': { state: { phase: 'focus' } } } });
+    assert.deepEqual(plugin.getScriptStorage('pomodoro-script', 'note.md', 'state'), { phase: 'focus' });
+    assert.equal(plugin.getScriptStorage('pomodoro-script', 'note.md', 'missing'), null);
+    await plugin.setScriptStorage('pomodoro-script', 'note.md', 'round', 2);
+    assert.equal(plugin._savedData.scriptStorage['pomodoro-script::note.md'].round, 2);
+
+    const { app } = createApp(root, {});
+    const reloaded = new NoteModulesPlugin(app, { id: 'note-modules' });
+    reloaded._loadedData = plugin._savedData;
+    await reloaded.onload();
+    assert.deepEqual(reloaded.getScriptStorage('pomodoro-script', 'note.md', 'state'), { phase: 'focus' });
+    assert.equal(reloaded.getScriptStorage('pomodoro-script', 'note.md', 'round'), 2);
+    await reloaded.deleteModule(reloaded.moduleById('pomodoro-script'));
+    assert.equal(reloaded.getScriptStorage('pomodoro-script', 'note.md', 'state'), null);
+    assert.deepEqual(reloaded._savedData.scriptStorage, {});
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scripted modules fetch only declared network sources and can override declared sends', async () => {
+  global.__noteModuleNotices = [];
+  const originalFetch = global.fetch;
+  const fetchCalls = [];
+  global.fetch = async (url, options) => {
+    fetchCalls.push({ url: String(url), options });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ current: { temperature_2m: 18.5, extra: 'hidden' }, extra: 'hidden' })
+    };
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-script-net-'));
+  try {
+    const moduleDir = path.join(root, '.note-modules');
+    fs.mkdirSync(moduleDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    const weatherScript = {
+      ...scriptedModule,
+      id: 'weather-script',
+      name: '天气脚本',
+      view: { html: '<div><span id="temp"></span></div>', script: '1' },
+      externalData: {
+        purpose: '显示当前城市天气',
+        sources: [{
+          name: 'Open-Meteo',
+          endpoint: 'https://api.open-meteo.com/v1/forecast',
+          method: 'GET',
+          sends: ['weather_latitude'],
+          receives: ['current.temperature_2m'],
+          params: { latitude: '{note.weather_latitude}', current: 'temperature_2m' },
+          auth: null
+        }]
+      }
+    };
+    fs.writeFileSync(path.join(moduleDir, 'weather-script.json'), JSON.stringify(weatherScript, null, 2));
+    const { plugin } = await createPlugin(root, { weather_latitude: 31.2 });
+    const container = createDomContainer();
+    const children = mountModule(plugin, container, 'weather-script');
+    const renderer = children[0];
+    const module = plugin.moduleById('weather-script');
+    const source = module.externalData.sources[0];
+
+    plugin.requestSourceApproval = async () => false;
+    await assert.rejects(renderer.requestSourceForScript('Open-Meteo'), /not approved/);
+    assert.equal(fetchCalls.length, 0);
+
+    plugin.requestSourceApproval = async () => true;
+    await plugin.approveSource('weather-script', source);
+    await assert.rejects(renderer.requestSourceForScript('Open-Meteo', { secret: 'x' }), /not listed in sends/);
+    const result = await renderer.requestSourceForScript('Open-Meteo', { weather_latitude: 39.9 });
+    assert.deepEqual(result, { 'current.temperature_2m': 18.5 });
+    assert.equal(fetchCalls.length, 1);
+    assert.ok(fetchCalls[0].url.includes('latitude=39.9'));
+    assert.ok(fetchCalls[0].url.includes('current=temperature_2m'));
+    await assert.rejects(renderer.requestSourceForScript('Missing'), /not declared/);
+  } finally {
+    global.fetch = originalFetch;
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

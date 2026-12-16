@@ -2,9 +2,9 @@
 
 # Note Modules
 
-**由 Agent 编写、原生融入笔记的 Obsidian 小应用。** 用自然语言描述一个小工作流，让 Agent 生成声明式模块文件，即可直接在笔记中使用——不必为每个工具单独装插件，无需代码审查，也没有导入步骤。
+**由 Agent 编写、原生融入笔记的 Obsidian 小应用。** 用自然语言描述一个小工作流，让 Agent 生成模块文件，即可直接在笔记中使用——不必为每个工具单独装插件，无需代码审查，也没有导入步骤。
 
-Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在 vault 中 `.note-modules/` 目录下的模块。模块可以读写当前笔记的 frontmatter 属性、展示带样式的 HTML/CSS 界面、运行计时器，并在用户授权后调用显式声明的 HTTPS API。
+Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在 vault 中 `.note-modules/` 目录下的模块。模块可以读写当前笔记的 frontmatter 属性、展示带样式的 HTML/CSS 界面、运行计时器，并在用户授权后调用显式声明的 HTTPS API。需要自定义逻辑的模块还可以附带沙箱脚本，脚本默认关闭，需在设置中手动启用。
 
 ## 功能特性
 
@@ -13,13 +13,14 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 - **内置示例模块** — 首次加载时插件会写入 `.note-modules/sample-location-weather.json`：一个可编辑的天气卡片，读写笔记属性，并调用无需 API 密钥的 Open-Meteo。可像普通模块一样删除，删除后不会再次创建。
 - **自由发挥的 HTML + CSS 视图** — 可以自由编写允许范围内的 HTML 结构和带作用域的 CSS，而不必从固定控件类型中挑选。
 - **笔记属性绑定** — 通过输入框、清单、下拉选择、进度条和按钮读写顶层 YAML 属性；写入后同一实例内所有绑定元素同步刷新。
-- **固定行为协议** — 使用 `data-*` 属性实现属性绑定、递增/重置/切换、条件显示、计时器和网络结果展示；不执行任意 JavaScript。
+- **固定行为协议** — 使用 `data-*` 属性实现属性绑定、递增/重置/切换、条件显示、计时器和网络结果展示；声明式视图不执行任何 JavaScript。
+- **按需启用的沙箱脚本** — 需要自定义逻辑的模块（状态机、自动切换阶段的计时器、计算型展示等）可以使用 `view.script` 并声明 `permissions`（`note.read`、`note.write`、`storage`）。只有在你于设置中开启“允许脚本模块”后，脚本才会在带严格 CSP 的沙箱 iframe 中运行，并只能通过精简的 `window.noteModules` API 与插件交互。Agent 生成需要脚本的模块时，内置 skill 会提示你开启该设置。
 - **声明式网络请求** — 显式声明 HTTPS 来源、固定 endpoint、请求方法、参数、响应字段、可选的请求头密钥、授权同意、超时、大小限制和刷新限流。
 - **属性驱动的自动刷新** — 在请求参数中引用笔记属性；这些属性变化时，受影响的已授权请求会自动刷新。
 - **网络请求设置编辑器** — 在 **Settings → Note Modules** 中调整已有请求声明（endpoint、method、参数、响应字段、鉴权请求头、刷新行为）。
 - **侧栏模块库** — 启用或停用模块、编辑名称与描述、复制、删除，在侧栏中拖拽卡片调整顺序，并把启用的模块卡片拖入笔记编辑器中。
 - **实例拖拽移动** — 拖动笔记中已渲染实例标题栏的把手，可放到同一笔记内另一个实例的上方或下方，也可放到正文任意位置（源码/实时预览，并有插入位置指示线），从而移动对应的 `note-module` 代码块。
-- **安全内建** — HTML 经过白名单清洗，CSS 自动限定到每个实例，拒绝不安全的 CSS，外部请求在首次调用前需要按模块授权同意。
+- **安全内建** — HTML 经过白名单清洗，CSS 自动限定到每个实例，拒绝不安全的 CSS，脚本按需启用并与 Obsidian 及网络隔离，外部请求在首次调用前需要按模块授权同意。
 - **双语界面** — 侧栏、设置、对话框和提示支持英文与简体中文，可自动跟随 Obsidian 或在设置中切换。
 
 ## 工作原理
@@ -29,10 +30,11 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 3. 把模块卡片拖入笔记，插入一个引用其 ID 的小型 `note-module` 代码块。
 4. 插件在笔记中渲染该模块，并绑定到该笔记的 frontmatter 属性。
 
-模块定义只包含声明式数据：
+模块定义以声明式数据为主，并可附带沙箱脚本：
 
 - `view.html` / `view.css` — 界面
-- `data-bind`、`data-action`、`data-if`、`data-timer` — 允许的交互
+- `data-bind`、`data-action`、`data-if`、`data-timer` — 允许的声明式交互
+- `view.script` / `permissions` — 可选的沙箱逻辑，由用户在设置中启用
 - `externalData` — 可选声明的网络来源
 
 ## 使用模块
@@ -87,6 +89,7 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 打开 **Settings → Note Modules** 可配置：
 
 - **界面语言** — 侧栏、设置、对话框和提示支持英文与简体中文，也可选择“自动”跟随 Obsidian 的语言设置。
+- **允许脚本模块** — 默认关闭。开启后，包含 `view.script` 的模块会在沙箱 iframe 中运行，只能使用模块声明的权限和 `window.noteModules` API。关闭时，脚本实例会显示提示并指向该设置。切换开关会立即重新渲染已打开的实例。
 - **API secrets（API 密钥）** — 为请求头鉴权的 `secretRef` 提供具体值。密钥保存在本 vault 的插件数据文件中，永远不会写入模块 JSON。
 - **Network requests（网络请求）** — 列出所有模块声明的每一个请求，按模块分组。模块默认折叠，点击 **Configure** 每次展开一个。可以编辑：
   - 授权弹窗中展示的用途（purpose）
@@ -106,7 +109,8 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 - 每个模块来源在首次请求前会弹出对话框，展示用途、真实 URL/请求体和发送字段。授权按"模块 + 来源"记住，直到 endpoint 或 method 变化，或你手动撤销。
 - 请求使用 Obsidian 的 `requestUrl` API，超时时间为 15 秒；超过 100 KB 的响应会被拒绝。只有声明的 `receives` 字段会暴露给视图。
 - 响应体必须是 JSON。
-- 模块定义位于 `.note-modules/*.json`；笔记数据保留在笔记 frontmatter 中；插件数据（`.obsidian/plugins/note-modules/data.json`）保存 API 密钥和授权记录。API 密钥以本地明文形式存放在该插件数据文件中，未单独加密，请避免把它同步到不受信任的位置。
+- 模块定义位于 `.note-modules/*.json`；笔记数据保留在笔记 frontmatter 中；插件数据（`.obsidian/plugins/note-modules/data.json`）保存 API 密钥、授权记录、脚本存储和设置。API 密钥以本地明文形式存放在该插件数据文件中，未单独加密，请避免把它同步到不受信任的位置。
+- 脚本模块无法直接访问网络或 Obsidian：其 iframe 通过 `connect-src 'none'` 禁止网络请求，不具备 Obsidian 或 Node 访问能力，只能凭每个实例独立的令牌与插件通信。网络调用仍走与声明式视图相同的已声明、已授权来源；脚本存储按模块和笔记隔离。
 - 本插件不含任何遥测，也不会扫描 vault 中的笔记内容。
 
 ## 模块格式
@@ -131,10 +135,11 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 - `id` 只能包含小写字母、数字和连字符，最长 64 个字符。
 - `view.html` 会经过白名单清洗；脚本、事件处理属性、表单、链接和外部资源都会被拒绝。
 - `view.css` 会经过校验，并自动限定到每个渲染实例的作用域。
-- 所有允许的视图行为都使用固定的 `data-*` 属性，详见 [skill](../skills/note-modules/SKILL.md)。
+- 所有允许的声明式视图行为都使用固定的 `data-*` 属性，详见 [skill](../skills/note-modules/SKILL.md)。
+- `view.script` 可选，最长 30000 字符；`permissions`（仅在存在脚本时允许）列出 `note.read`、`note.write`、`storage` 中的若干项。脚本视图会保留合法的 `id` 属性供 `getElementById` 使用；声明式视图会剥离 `id`。
 - 包含 `components`、`habits` 或 `propertyPath` 的旧格式会被拒绝，并在侧栏中报告为无效文件。
 
-完整的标记、绑定与 `externalData` 参考请见 [Note Modules skill](../skills/note-modules/SKILL.md)。
+完整的标记、绑定、脚本 API 与 `externalData` 参考请见 [Note Modules skill](../skills/note-modules/SKILL.md)。
 
 ## 已知限制
 
@@ -143,6 +148,7 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 - 网络 API 必须使用 HTTPS、返回 JSON，且响应体不超过 100 KB。
 - 单个请求来源无法把地理编码接口和天气接口串联起来。请改用坐标属性，或使用一个能直接接收所需查询的 API。
 - 设置里的网络编辑器用于调整已有请求；新增或删除来源需由 Agent 在模块 JSON 中完成。
+- 脚本模块需要先开启“允许脚本模块”；脚本只在实例渲染期间运行，无法在实例之外执行后台任务。
 - 移动端、Callout 和 Bases 的渲染尚未验证。
 
 ## 开发
@@ -164,7 +170,7 @@ npm run build
 
 在 vault 中测试时，将 `main.js`、`manifest.json` 和 `styles.css` 复制到 `<vault>/.obsidian/plugins/note-modules/`，然后重载 Obsidian。
 
-单元测试使用 Node 的 test runner、`linkedom` 以及 stub 化的 Obsidian API，覆盖了 schema 校验、HTML/CSS 清洗与作用域化、属性绑定与动作、网络声明与授权流程、属性驱动的自动刷新，以及模块设置更新。另含一项真实网络校验脚本：
+单元测试使用 Node 的 test runner、`linkedom` 以及 stub 化的 Obsidian API，覆盖了 schema 校验、HTML/CSS 清洗与作用域化、属性绑定与动作、网络声明与授权流程、属性驱动的自动刷新、模块设置更新、脚本沙箱渲染、脚本权限与 API 调用、脚本存储，以及脚本模块的可选启用设置。另含一项真实网络校验脚本：
 
 ```bash
 node work/live-location-weather-test.cjs

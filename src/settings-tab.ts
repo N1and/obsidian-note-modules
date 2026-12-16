@@ -24,7 +24,8 @@ export default class NoteModulesSettingTab extends PluginSettingTab {
         type: 'group',
         heading: t('pluginName'),
         items: [
-          { name: t('interfaceLanguage'), desc: t('interfaceLanguageDesc'), render: (setting: Setting) => this.configureLanguage(setting) }
+          { name: t('interfaceLanguage'), desc: t('interfaceLanguageDesc'), render: (setting: Setting) => this.configureLanguage(setting) },
+          { name: t('allowScripts'), desc: t('allowScriptsDesc'), render: (setting: Setting) => this.configureAllowScripts(setting) }
         ]
       },
       {
@@ -86,6 +87,7 @@ export default class NoteModulesSettingTab extends PluginSettingTab {
     containerEl.empty();
     new Setting(containerEl).setName(t('pluginName')).setHeading();
     this.configureLanguage(new Setting(containerEl));
+    this.configureAllowScripts(new Setting(containerEl));
     new Setting(containerEl).setName(t('agentSkill')).setHeading();
     this.configureAgentSkill(new Setting(containerEl));
     this.configureQuickStart(new Setting(containerEl));
@@ -147,6 +149,17 @@ export default class NoteModulesSettingTab extends PluginSettingTab {
           new Notice(this.plugin.t('languageSaved'));
           this.refreshTab();
         }));
+  }
+
+  private configureAllowScripts(setting: Setting) {
+    const t = this.plugin.t;
+    setting
+      .setName(t('allowScripts'))
+      .setDesc(t('allowScriptsDesc'))
+      .addToggle(toggle => toggle.setValue(this.plugin.allowScripts).onChange(async value => {
+        await this.plugin.setAllowScripts(value);
+        new Notice(this.plugin.t(value ? 'scriptsEnabled' : 'scriptsDisabledNotice'));
+      }));
   }
 
   private configureAgentSkill(setting: Setting) {

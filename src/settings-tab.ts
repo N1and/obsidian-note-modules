@@ -107,7 +107,8 @@ export default class NoteModulesSettingTab extends PluginSettingTab {
   }
 
   private refreshTab() {
-    if (typeof this.update === 'function') this.update();
+    const tab = this as unknown as { update?: () => void };
+    if (typeof tab.update === 'function') tab.update.call(this);
     else this.renderImperative();
   }
 

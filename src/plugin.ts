@@ -1,7 +1,7 @@
 import { MarkdownPostProcessorContext, MarkdownView, Notice, Plugin, TFile, WorkspaceLeaf } from 'obsidian';
 import { countModuleBlocks, duplicateModule, ExternalDataDeclaration, ExternalDataSource, isModuleFilePath, MODULE_BLOCK_LANGUAGE, MODULE_FOLDER, ModuleBlockMoveResult, ModuleBlockRange, ModuleDefinition, moduleFilePath, moveModuleBlock, moveModuleBlockToLine, parseModuleFile, removeModuleBlocks, serializeModule, validateModule } from './schema';
 import agentSkillText from '../skills/note-modules/SKILL.md';
-import { SAMPLE_MODULE, SAMPLE_MODULE_ID } from './sample-module';
+import { SAMPLE_MODULE } from './sample-module';
 import { LanguagePreference, Locale, MessageKey, MessageParams, resolveLocale, translate } from './i18n';
 import { AGENT_SKILL_PATHS, DRAG_MIME, EXAMPLE_NOTE_PATH, LANGUAGE_EVENT, MODULE_EVENT, MODULE_POLL_INTERVAL_MS, VIEW_TYPE, applyEditorText, errorText, moduleBlock, modulePropertyPaths, parseLanguagePreference, parseModuleRefId } from './shared';
 import type { EditorLineDrop, InstanceDragState, SourceConsent, SourcePreview, StoredData } from './shared';

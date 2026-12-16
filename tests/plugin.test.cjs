@@ -61,6 +61,7 @@ class SettingStub {
   static instances = [];
   constructor(containerEl = null) {
     this.containerEl = containerEl;
+    this.settingEl = createElementStub();
     this.infoEl = { remove() {} };
     this.name = '';
     this.desc = '';
@@ -134,6 +135,16 @@ if (!domElementProto.empty) {
   };
   domElementProto.createDiv = function (options = {}) { return this.createEl('div', options); };
   domElementProto.createSpan = function (options = {}) { return this.createEl('span', options); };
+  domElementProto.setCssStyles = function (styles) {
+    for (const [name, value] of Object.entries(styles)) {
+      if (value !== undefined && value !== null) this.style[name] = value;
+    }
+  };
+  domElementProto.setCssProps = function (props) {
+    for (const [name, value] of Object.entries(props)) {
+      if (value !== undefined && value !== null) this.style.setProperty(name, value);
+    }
+  };
 }
 class CSSStyleSheetStub {
   constructor() { this.cssText = ''; }
@@ -176,6 +187,11 @@ function createElementStub(tag = 'div') {
     addEventListener(type, listener) {
       if (!this.listeners.has(type)) this.listeners.set(type, []);
       this.listeners.get(type).push(listener);
+    },
+    setCssStyles(styles) {
+      for (const [name, value] of Object.entries(styles)) {
+        if (value !== undefined && value !== null) this.style[name] = value;
+      }
     }
   };
 }
@@ -923,6 +939,70 @@ test('settings UI edits existing network requests and revokes approval when the 
   }
 });
 
+test('provides declarative setting definitions for Obsidian 1.13 settings search', async () => {
+  global.__noteModuleNotices = [];
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-declarative-settings-'));
+  try {
+    const moduleDir = path.join(root, '.note-modules');
+    fs.mkdirSync(moduleDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    fs.writeFileSync(path.join(moduleDir, 'weather-view.json'), JSON.stringify(weatherView, null, 2));
+    const { plugin } = await createPlugin(root, {});
+    const original = plugin.moduleById('weather-view');
+    await plugin.approveSource('weather-view', original.externalData.sources[0]);
+    await plugin.setSecret('weather-key', 'test-secret');
+
+    const tab = plugin._settingTabs[0];
+    assert.equal(typeof tab.getSettingDefinitions, 'function');
+    const definitions = tab.getSettingDefinitions();
+    const groups = definitions.filter(definition => definition.type === 'group');
+    assert.ok(groups.length >= 5, 'declarative tab exposes grouped settings');
+    const items = groups.flatMap(group => group.items);
+    const names = items.map(item => item.name);
+    assert.ok(names.includes('Interface language'));
+    assert.ok(names.includes('Agent skill in this vault'));
+    assert.ok(names.includes('Quick start guide'));
+    assert.ok(names.includes('Secret: weather-key'));
+    assert.ok(names.some(name => name.includes('(weather-view)')));
+    assert.ok(names.some(name => name.includes('weather-view → Open-Meteo')));
+    const approvalItem = items.find(item => item.name.includes('weather-view → Open-Meteo'));
+    assert.equal(approvalItem.desc, 'GET https://api.open-meteo.com/v1/forecast');
+    assert.equal(typeof approvalItem.render, 'function');
+
+    SettingStub.instances = [];
+    const moduleItem = items.find(item => item.name.includes('(weather-view)'));
+    tab.expandedNetworkModuleId = 'weather-view';
+    const expandedModuleItem = tab.getSettingDefinitions()
+      .filter(definition => definition.type === 'group')
+      .flatMap(group => group.items)
+      .find(item => item.name.includes('(weather-view)'));
+    SettingStub.instances = [];
+    expandedModuleItem.render(new SettingStub());
+    const renderedNames = SettingStub.instances.map(setting => setting.name);
+    assert.ok(renderedNames.includes('Purpose'));
+    assert.ok(renderedNames.includes('Endpoint'));
+    assert.ok(SettingStub.instances.some(setting => setting.components.some(component => component.kind === 'button' && component.buttonText === 'Save network settings')));
+    assert.ok(moduleItem.desc.includes('1 source'));
+
+    const updateHost = SettingStub.instances.find(setting => setting.name === '天气 (weather-view)');
+    const closeButton = updateHost.components.find(component => component.kind === 'button' && component.buttonText === 'Close');
+    tab.update = () => { tab.updateCount = (tab.updateCount ?? 0) + 1; };
+    closeButton.clickCallback();
+    assert.equal(tab.expandedNetworkModuleId, null);
+    assert.equal(tab.updateCount, 1, 'declarative refreshes go through update()');
+
+    SettingStub.instances = [];
+    const languageItem = items.find(item => item.name === 'Interface language');
+    languageItem.render(new SettingStub());
+    const dropdown = SettingStub.instances.at(-1).components[0];
+    await dropdown.onChangeCallback('zh');
+    assert.equal(plugin.languagePreference, 'zh');
+    assert.equal(tab.updateCount, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('counts and removes module instance blocks when requested', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-delete-'));
   try {
@@ -1350,13 +1430,15 @@ test('runs the guided tour with spotlight steps that advance on real clicks', as
     const click = el => el.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
     const waitText = async (text, label) => waitFor(() => tooltip().textContent.includes(text), label);
 
-    assert.ok(tooltip().textContent.includes('Step 1 of 4'));
-    assert.ok(tooltip().textContent.includes('.agents/skills/note-modules/SKILL.md'));
-    assert.ok(tooltip().textContent.includes('Create a reading focus module for this note.'));
+    assert.ok(tooltip().textContent.includes('Step 1 of 5'));
+    assert.ok(tooltip().textContent.includes('turns your notes into interactive cards'));
+    assert.ok(tooltip().textContent.includes('This short tour uses the built-in'));
+    assert.equal(dom.document.querySelector('.note-modules-tour-spotlight').style.display, 'none');
+    assert.equal(dom.document.querySelector('.note-modules-tour-arrow').style.display, 'none');
     assert.equal(plugin.tour !== null, true);
 
     click(nextButton());
-    assert.ok(tooltip().textContent.includes('Step 2 of 4'));
+    assert.ok(tooltip().textContent.includes('Step 2 of 5'));
     assert.ok(tooltip().textContent.includes('Drag the built-in example'));
     await waitFor(() => dom.document.querySelector('.note-modules-tour-spotlight').style.display === 'block', 'spotlight on card');
     assert.equal(dom.document.querySelector('.note-modules-tour-arrow').style.display, 'block');
@@ -1370,7 +1452,7 @@ test('runs the guided tour with spotlight steps that advance on real clicks', as
     instance.appendChild(deleteButton);
     dom.document.body.appendChild(instance);
 
-    await waitText('Step 3 of 4', 'step 3 after drag');
+    await waitText('Step 3 of 5', 'step 3 after drag');
     assert.ok(tooltip().textContent.includes('Allow this source'));
     assert.ok(tooltip().textContent.includes('as soon as the instance is created'));
 
@@ -1381,9 +1463,19 @@ test('runs the guided tour with spotlight steps that advance on real clicks', as
     await waitFor(() => dom.document.querySelector('.note-modules-tour-spotlight').style.left === '494px', 'spotlight on allow button');
 
     click(allowButton);
-    assert.ok(tooltip().textContent.includes('Step 4 of 4'));
+    assert.ok(tooltip().textContent.includes('Step 4 of 5'));
+    assert.ok(tooltip().textContent.includes('remove this example instance'));
     assert.ok(tooltip().textContent.includes('Delete instance'));
-    await waitFor(() => dom.document.querySelector('.note-modules-tour-spotlight').style.width === '102px', 'spotlight on delete button');
+    await waitFor(() => dom.document.querySelector('.note-modules-tour-spotlight').style.width === '512px', 'spotlight on whole instance');
+    assert.equal(dom.document.querySelector('.note-modules-tour-spotlight').style.left, '194px');
+
+    click(nextButton());
+    assert.ok(tooltip().textContent.includes('Step 5 of 5'));
+    assert.ok(tooltip().textContent.includes('Create your own modules'));
+    assert.ok(tooltip().textContent.includes('.agents/skills/note-modules/SKILL.md'));
+    assert.ok(tooltip().textContent.includes('Create a reading focus module for this note.'));
+    assert.equal(dom.document.querySelector('.note-modules-tour-spotlight').style.display, 'none');
+    assert.equal(dom.document.querySelector('.note-modules-tour-arrow').style.display, 'none');
 
     click(nextButton());
     assert.equal(dom.document.querySelector('.note-modules-tour'), null);
@@ -1414,8 +1506,9 @@ test('skips the approval step when Open-Meteo is already approved', async () => 
     await plugin.startQuickStart();
     const click = el => el.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
     const tooltip = () => dom.document.querySelector('.note-modules-tour-tooltip');
+    assert.ok(tooltip().textContent.includes('Step 1 of 5'));
     click(dom.document.querySelector('.note-modules-tour-tooltip button.mod-cta'));
-    assert.ok(tooltip().textContent.includes('Step 2 of 4'));
+    assert.ok(tooltip().textContent.includes('Step 2 of 5'));
 
     const instance = dom.document.createElement('div');
     instance.setAttribute('data-note-module-instance', 'sample-location-weather');
@@ -1424,9 +1517,9 @@ test('skips the approval step when Open-Meteo is already approved', async () => 
     instance.appendChild(deleteButton);
     dom.document.body.appendChild(instance);
 
-    await waitFor(() => tooltip().textContent.includes('Step 4 of 4'), 'skip approval step when already approved');
-    assert.equal(tooltip().textContent.includes('Step 3 of 4'), false);
-    assert.ok(tooltip().textContent.includes('Delete instance'));
+    await waitFor(() => tooltip().textContent.includes('Step 4 of 5'), 'skip approval step when already approved');
+    assert.equal(tooltip().textContent.includes('Step 3 of 5'), false);
+    assert.ok(tooltip().textContent.includes('remove this example instance'));
   } finally {
     if (plugin) plugin.endTour();
     dom.document.body.innerHTML = '';

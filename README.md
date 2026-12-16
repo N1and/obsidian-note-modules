@@ -65,7 +65,7 @@ The plugin itself does not call an AI service; your Agent creates and edits modu
 
 ## Quick start
 
-On first enable, the plugin starts an interactive **Quick start** tour. Each step dims the screen, spotlights the control to use with an arrow, and advances when you complete the real action: drag the example card into the prepared note, then review the approval dialog that opens automatically and click **Allow this source**. You can restart it from **Settings → Note Modules → Quick start guide**.
+On first enable, the plugin starts an interactive **Quick start** tour. The five-step tour opens by introducing the plugin and what the tour covers, then dims the screen, spotlights the control to use with an arrow, and advances when you complete the real action: drag the example card into the prepared note (step 2), then review the approval dialog that opens automatically and click **Allow this source** (step 3). Step 4 spotlights the whole example module and explains that the instance or the module can be removed later; step 5 covers creating your own modules with your Agent and shows a ready-to-use example prompt. You can restart it from **Settings → Note Modules → Quick start guide**.
 
 To create your own module:
 

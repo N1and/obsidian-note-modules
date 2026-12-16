@@ -198,17 +198,106 @@
   margin-left: 0.5em;
 }
 
-.note-modules-quick-start-steps {
-  padding-left: 1.35em;
-  line-height: 1.6;
+.note-modules-tour {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
 }
 
-.note-modules-quick-start-steps li {
-  margin-bottom: 0.6em;
+.note-modules-tour-dim {
+  position: fixed;
+  inset: 0;
+  display: none;
+  background: rgba(0, 0, 0, 0.5);
+  pointer-events: none;
 }
 
-.note-modules-quick-start-prompt {
-  margin: 0.5em 0 0;
+.note-modules-tour-spotlight {
+  position: fixed;
+  display: none;
+  border: 2px solid var(--interactive-accent);
+  border-radius: 8px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  transition: left 0.15s ease, top 0.15s ease, width 0.15s ease, height 0.15s ease;
+}
+
+.note-modules-tour-tooltip {
+  position: fixed;
+  z-index: 2;
+  box-sizing: border-box;
+  width: min(340px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l);
+  background: var(--modal-background, var(--background-primary));
+  color: var(--text-normal);
+  box-shadow: var(--shadow-l);
+  pointer-events: auto;
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+}
+
+.note-modules-tour-progress {
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.note-modules-tour-title {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--font-ui-medium);
+}
+
+.note-modules-tour-tooltip p {
+  margin: 0 0 6px;
+}
+
+.note-modules-tour-prompt {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  font-size: var(--font-ui-smaller);
+}
+
+.note-modules-tour-prompt code {
+  padding: 0;
+  background: none;
+  white-space: pre-wrap;
+}
+
+.note-modules-tour-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.note-modules-tour-actions button {
+  margin: 0;
+}
+
+.note-modules-tour-arrow {
+  position: fixed;
+  z-index: 3;
+  display: none;
+  width: 0;
+  height: 0;
+  border: 9px solid transparent;
+  pointer-events: none;
+}
+
+.note-modules-tour-arrow-up {
+  border-top: 0;
+  border-bottom-color: var(--modal-background, var(--background-primary));
+}
+
+.note-modules-tour-arrow-down {
+  border-bottom: 0;
+  border-top-color: var(--modal-background, var(--background-primary));
 }

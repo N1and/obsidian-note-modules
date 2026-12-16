@@ -2,11 +2,12 @@ import { App, ItemView, MarkdownPostProcessorContext, MarkdownRenderChild, Markd
 import type { Editor } from 'obsidian';
 import { buildSourceRequest, countModuleBlocks, duplicateModule, ExternalDataAuth, ExternalDataDeclaration, ExternalDataSource, extractResponseField, ModuleBlockMoveResult, ModuleBlockRange, ModuleDefinition, moveModuleBlock, moveModuleBlockToLine, interpolateParams, isValidPropertyName, isModuleFilePath, MODULE_BLOCK_LANGUAGE, MODULE_FOLDER, moduleFilePath, parseModuleFile, removeModuleBlocks, sanitizeViewHtml, scopeCss, serializeModule, validateModule, ViewSpec } from './schema';
 import agentSkillText from '../skills/note-modules/SKILL.md';
+import { SAMPLE_MODULE, SAMPLE_MODULE_ID } from './sample-module';
 
 import { MessageKey, MessageParams, LanguagePreference, Locale, resolveLocale, translate, Translator } from './i18n';
 
 interface SourceConsent { endpoint: string; method: string; approvedAt: string }
-interface StoredData { secrets: Record<string, string>; consents: Record<string, SourceConsent>; moduleOrder: string[]; language: LanguagePreference; quickStartSeen: boolean }
+interface StoredData { secrets: Record<string, string>; consents: Record<string, SourceConsent>; moduleOrder: string[]; language: LanguagePreference; quickStartSeen: boolean; sampleModuleSeeded: boolean; exampleNoteSeeded: boolean }
 interface InstanceDragState {
   filePath: string;
   element: HTMLElement;
@@ -46,6 +47,7 @@ const AGENT_SKILL_PATHS = [
   '.agents/skills/note-modules/SKILL.md',
   '.claude/skills/note-modules/SKILL.md'
 ] as const;
+const EXAMPLE_NOTE_PATH = 'Note Modules Example.md';
 const AGENT_SKILL_EXAMPLE_PROMPT = 'Create a reading focus module for this note. Track pages_read from 0 to 30 with a progress display, an "Add 1 page" button, a reset button, a 25-minute timer, and a checklist stored in reading_preflight as a list.';
 
 function moduleBlock(moduleId: string) { return `\n\n\`\`\`${MODULE_BLOCK_LANGUAGE}\n${JSON.stringify({ id: moduleId })}\n\`\`\`\n`; }
@@ -189,12 +191,14 @@ interface SourcePreview {
 }
 
 export default class NoteModulesPlugin extends Plugin {
-  private data: StoredData = { secrets: {}, consents: {}, moduleOrder: [], language: 'auto', quickStartSeen: false };
+  private data: StoredData = { secrets: {}, consents: {}, moduleOrder: [], language: 'auto', quickStartSeen: false, sampleModuleSeeded: false, exampleNoteSeeded: false };
+  private tour: QuickStartTour | null = null;
   private fileModules: ModuleDefinition[] = [];
   private fileModulePaths = new Map<string, string>();
   private fileErrors: string[] = [];
   private moduleSignature = '';
   private moduleRefreshing = false;
+  private approvalPrompts = new Map<string, Promise<boolean>>();
   instanceDrag: InstanceDragState | null = null;
   instanceDropTarget: HTMLElement | null = null;
   private instanceLineIndicator: HTMLElement | null = null;
@@ -263,9 +267,11 @@ export default class NoteModulesPlugin extends Plugin {
     if (Array.isArray(loaded?.moduleOrder)) {
       for (const id of loaded.moduleOrder) if (typeof id === 'string' && !moduleOrder.includes(id)) moduleOrder.push(id);
     }
-    this.data = { secrets, consents, moduleOrder, language: parseLanguagePreference(loaded?.language), quickStartSeen: loaded?.quickStartSeen === true };
+    this.data = { secrets, consents, moduleOrder, language: parseLanguagePreference(loaded?.language), quickStartSeen: loaded?.quickStartSeen === true, sampleModuleSeeded: loaded?.sampleModuleSeeded === true, exampleNoteSeeded: loaded?.exampleNoteSeeded === true };
     await this.refreshModuleFiles();
     await this.ensureAgentSkill();
+    await this.ensureSampleModule();
+    await this.ensureExampleNote();
     this.registerEvent(this.app.vault.on('create', file => { if (isModuleFilePath(file.path)) void this.refreshModuleFiles(); }));
     this.registerEvent(this.app.vault.on('modify', file => { if (isModuleFilePath(file.path)) void this.refreshModuleFiles(); }));
     this.registerEvent(this.app.vault.on('delete', file => { if (isModuleFilePath(file.path)) void this.refreshModuleFiles(); }));
@@ -289,11 +295,7 @@ export default class NoteModulesPlugin extends Plugin {
     this.addRibbonIcon('dice', this.t('pluginName'), () => { void this.openManager(); });
     this.app.workspace.onLayoutReady(() => {
       void this.openManager();
-      if (!this.data.quickStartSeen) {
-        this.data.quickStartSeen = true;
-        void this.persist().catch(() => undefined);
-        new QuickStartModal(this.app, this).open();
-      }
+      if (!this.data.quickStartSeen) void this.startQuickStart();
     });
     const handleModuleBlock = (source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) => {
       const moduleId = parseModuleRefId(source);
@@ -309,6 +311,10 @@ export default class NoteModulesPlugin extends Plugin {
     this.registerMarkdownCodeBlockProcessor(MODULE_BLOCK_LANGUAGE, handleModuleBlock);
   }
 
+  override onunload() {
+    this.endTour();
+  }
+
   async openManager() {
     let leaf: WorkspaceLeaf | undefined = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
     if (!leaf) {
@@ -319,8 +325,102 @@ export default class NoteModulesPlugin extends Plugin {
     await this.app.workspace.revealLeaf(leaf);
   }
 
+  endTour() {
+    this.tour?.finish();
+    this.tour = null;
+  }
+
+  async startQuickStart(): Promise<void> {
+    if (!this.data.quickStartSeen) {
+      this.data.quickStartSeen = true;
+      void this.persist().catch(() => undefined);
+    }
+    this.endTour();
+    try { await this.openManager(); } catch { /* Sidebar may be unavailable. */ }
+    try { await this.openExampleNote(); } catch { /* Example note may not exist. */ }
+    const doc = this.app.workspace.containerEl?.ownerDocument ?? document;
+    this.tour = new QuickStartTour(this, doc);
+    this.tour.start();
+  }
+
   openQuickStart() {
-    new QuickStartModal(this.app, this).open();
+    void this.startQuickStart().catch(error => new Notice(errorText(error)));
+  }
+
+  async openExampleNote(): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(EXAMPLE_NOTE_PATH);
+    if (!(file instanceof TFile)) return;
+    const workspace = this.app.workspace;
+    if (typeof workspace.getLeavesOfType === 'function') {
+      const existing = workspace.getLeavesOfType('markdown').find(leaf => {
+        const view = leaf.view as { file?: TFile | null } | undefined;
+        return view?.file?.path === file.path;
+      });
+      if (existing) {
+        await workspace.revealLeaf(existing);
+        return;
+      }
+    }
+    if (typeof workspace.getLeaf !== 'function') return;
+    const leaf = workspace.getLeaf('tab');
+    if (leaf && typeof leaf.openFile === 'function') await leaf.openFile(file);
+  }
+
+  async ensureExampleNote(): Promise<boolean> {
+    if (this.data.exampleNoteSeeded) return false;
+    let created = false;
+    try {
+      if (!this.app.vault.getAbstractFileByPath(EXAMPLE_NOTE_PATH)) {
+        await this.app.vault.create(EXAMPLE_NOTE_PATH, this.exampleNoteContent());
+        created = true;
+      }
+    } catch {
+      return false;
+    }
+    this.data.exampleNoteSeeded = true;
+    await this.persist();
+    return created;
+  }
+
+  private exampleNoteContent(): string {
+    if (this.locale === 'zh') {
+      return [
+        '---',
+        'weather_place: 北京',
+        'weather_latitude: 39.9042',
+        'weather_longitude: 116.4074',
+        '---',
+        '',
+        '# Note Modules 示例笔记',
+        '',
+        '这篇笔记用来试玩内置的 **Example: Location weather** 模块。顶部属性是普通的 YAML 属性，模块会读取并写回它们。',
+        '',
+        '1. 点击左侧功能区的骰子图标，打开 Note Modules 侧栏。',
+        '2. 把 **Example: Location weather** 卡片拖到下面的正文里，实例会自动请求天气；首次请在弹窗中点击一次 **允许此来源**。',
+        '3. 修改模块里的地点、纬度或经度：数值会保存到这篇笔记的属性中，坐标变化后天气会自动刷新。',
+        '',
+        '不需要时可以直接删除这篇笔记，或只删除笔记里的模块实例。',
+        ''
+      ].join('\n');
+    }
+    return [
+      '---',
+      'weather_place: Beijing',
+      'weather_latitude: 39.9042',
+      'weather_longitude: 116.4074',
+      '---',
+      '',
+      '# Note Modules example',
+      '',
+      'This note is a playground for the built-in **Example: Location weather** module. The properties above are ordinary YAML properties; the module reads and writes them.',
+      '',
+      '1. Click the dice icon in the ribbon to open the Note Modules sidebar.',
+      '2. Drag the **Example: Location weather** card into the body of this note. The instance requests the weather automatically; the first time, click **Allow this source** in the dialog.',
+      '3. Edit the place, latitude, or longitude inside the module: values are saved to this note’s properties, and changing the coordinates refreshes the weather.',
+      '',
+      'When you are done, delete this note or just remove the module instance from it.',
+      ''
+    ].join('\n');
   }
 
   private async ensureAdapterFolder(folder: string) {
@@ -351,6 +451,26 @@ export default class NoteModulesPlugin extends Plugin {
       }
     }
     return { written, failed };
+  }
+
+  async ensureSampleModule(): Promise<boolean> {
+    if (this.data.sampleModuleSeeded) return false;
+    const adapter = this.app.vault.adapter;
+    const target = moduleFilePath(SAMPLE_MODULE.id);
+    let written = false;
+    try {
+      await this.ensureAdapterFolder(MODULE_FOLDER);
+      if (!(await adapter.exists(target))) {
+        await adapter.write(target, serializeModule(SAMPLE_MODULE));
+        written = true;
+      }
+    } catch {
+      return false;
+    }
+    this.data.sampleModuleSeeded = true;
+    await this.persist();
+    await this.refreshModuleFiles();
+    return written;
   }
 
   async persist() { await this.saveData(this.data); }
@@ -413,14 +533,19 @@ export default class NoteModulesPlugin extends Plugin {
     });
   }
   requestSourceApproval(module: ModuleDefinition, source: ExternalDataSource, preview: SourcePreview): Promise<boolean> {
-    return new Promise(resolve => {
+    const key = this.consentKey(module.id, source.name);
+    const pending = this.approvalPrompts.get(key);
+    if (pending) return pending;
+    const prompt = new Promise<boolean>(resolve => {
       new FetchConsentModal(this.app, this.t, module, source, preview, approved => {
         void (async () => {
           if (approved) await this.approveSource(module.id, source);
           resolve(approved);
         })().catch(() => resolve(approved));
       }).open();
-    });
+    }).finally(() => { this.approvalPrompts.delete(key); });
+    this.approvalPrompts.set(key, prompt);
+    return prompt;
   }
 
   private async moduleFolderSignature(): Promise<string> {
@@ -827,6 +952,7 @@ class ModuleRenderer extends MarkdownRenderChild {
     if (!this.module.active) { root.createEl('p', { text: this.plugin.t('moduleInactive') }); return; }
     this.values = this.snapshotFrontmatter();
     root.addClass('note-modules-module');
+    root.setAttribute('data-note-module-instance', this.module.id);
     const t = this.plugin.t;
     const header = root.createDiv({ cls: 'note-modules-instance-header' });
     const dragHandle = header.createSpan({ cls: 'note-modules-instance-drag', text: '⠿' });
@@ -1426,6 +1552,7 @@ class ModuleManagerView extends ItemView {
     if (!modules.length) root.createEl('p', { text: t('noModules') });
     for (const module of modules) {
       const card = root.createDiv({ cls: 'note-modules-card' });
+      card.setAttribute('data-module-id', module.id);
       this.bindCardDrag(card, module);
       const header = card.createDiv({ cls: 'note-modules-card-header' });
       const summary = header.createDiv({ cls: 'note-modules-card-summary' });
@@ -1813,29 +1940,204 @@ class NoteModulesSettingTab extends PluginSettingTab {
   }
 }
 
-class QuickStartModal extends Modal {
-  constructor(app: App, private readonly plugin: NoteModulesPlugin) { super(app); }
-  override onOpen() {
-    const t = this.plugin.t;
-    this.setTitle(t('quickStartTitle'));
-    const { contentEl } = this;
-    contentEl.addClass('note-modules-quick-start');
-    contentEl.createEl('p', { text: t('quickStartIntro'), cls: 'note-modules-hint' });
-    const steps = contentEl.createEl('ol', { cls: 'note-modules-quick-start-steps' });
-    steps.createEl('li', { text: t('quickStartStepSkill', { paths: AGENT_SKILL_PATHS.join(', ') }) });
-    const agentStep = steps.createEl('li', { text: t('quickStartStepAgent') });
-    agentStep.createEl('pre', { cls: 'note-modules-quick-start-prompt' }).createEl('code', { text: AGENT_SKILL_EXAMPLE_PROMPT });
-    steps.createEl('li', { text: t('quickStartStepModule') });
-    steps.createEl('li', { text: t('quickStartStepUse') });
-    steps.createEl('li', { text: t('quickStartStepNetwork') });
-    const actions = contentEl.createDiv({ cls: 'note-modules-delete-actions' });
-    actions.createEl('button', { text: t('openModuleSidebar'), cls: 'mod-cta' }).addEventListener('click', () => {
-      this.close();
-      void this.plugin.openManager();
-    });
-    actions.createEl('button', { text: t('close') }).addEventListener('click', () => this.close());
+type TourStepId = 'setup' | 'drag' | 'allow' | 'done';
+
+interface TourStepDefinition {
+  id: TourStepId;
+  titleKey: MessageKey;
+  textKey?: MessageKey;
+  targetSelector?: string;
+}
+
+const TOUR_STEPS: TourStepDefinition[] = [
+  { id: 'setup', titleKey: 'quickStartStepSetupTitle' },
+  { id: 'drag', titleKey: 'quickStartStepDragTitle', textKey: 'quickStartStepDrag', targetSelector: `.note-modules-card[data-module-id="${SAMPLE_MODULE_ID}"]` },
+  { id: 'allow', titleKey: 'quickStartStepAllowTitle', textKey: 'quickStartStepAllow', targetSelector: '.note-modules-consent-allow' },
+  { id: 'done', titleKey: 'quickStartStepDoneTitle', textKey: 'quickStartStepDone', targetSelector: `[data-note-module-instance="${SAMPLE_MODULE_ID}"] .note-modules-instance-delete` }
+];
+
+class QuickStartTour {
+  private root: HTMLElement | null = null;
+  private dim: HTMLElement | null = null;
+  private spotlight: HTMLElement | null = null;
+  private tooltip: HTMLElement | null = null;
+  private arrow: HTMLElement | null = null;
+  private timer: number | null = null;
+  private index = 0;
+  private instanceBaseline = 0;
+  private finished = false;
+
+  constructor(private readonly plugin: NoteModulesPlugin, private readonly doc: Document) {}
+
+  start() {
+    const body = this.doc.body;
+    if (!body) return;
+    this.root = body.createDiv({ cls: 'note-modules-tour' });
+    this.dim = this.root.createDiv({ cls: 'note-modules-tour-dim' });
+    this.spotlight = this.root.createDiv({ cls: 'note-modules-tour-spotlight' });
+    this.tooltip = this.root.createDiv({ cls: 'note-modules-tour-tooltip' });
+    this.arrow = this.root.createDiv({ cls: 'note-modules-tour-arrow' });
+    this.doc.addEventListener('click', this.handleClick, true);
+    this.setStep(0);
+    this.timer = window.setInterval(() => this.tick(), 150);
   }
-  override onClose() { this.contentEl.empty(); }
+
+  finish() {
+    if (this.finished) return;
+    this.finished = true;
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+    this.doc.removeEventListener('click', this.handleClick, true);
+    this.root?.remove();
+    this.root = null;
+    this.dim = null;
+    this.spotlight = null;
+    this.tooltip = null;
+    this.arrow = null;
+  }
+
+  private readonly handleClick = (event: Event) => {
+    if (this.finished) return;
+    const target = event.target as Element | null;
+    if (!target || typeof target.closest !== 'function') return;
+    const step = TOUR_STEPS[this.index];
+    if (step.id === 'allow') {
+      if (target.closest('.note-modules-consent-allow')) this.goTo(this.index + 1);
+    } else if (step.id === 'done') {
+      if (target.closest(`[data-note-module-instance="${SAMPLE_MODULE_ID}"] .note-modules-instance-delete`)) this.finish();
+    }
+  };
+
+  private isSampleApproved(): boolean {
+    const sample = this.plugin.moduleById(SAMPLE_MODULE_ID);
+    const source = sample?.externalData?.sources.find(item => item.name === 'Open-Meteo');
+    return Boolean(sample && source && this.plugin.isSourceApproved(sample.id, source));
+  }
+
+  private goTo(index: number) {
+    if (this.finished) return;
+    let next = Math.max(0, index);
+    if (next >= TOUR_STEPS.length) {
+      this.finish();
+      return;
+    }
+    if (TOUR_STEPS[next].id === 'allow' && this.isSampleApproved()) next++;
+    if (next >= TOUR_STEPS.length) {
+      this.finish();
+      return;
+    }
+    this.setStep(next);
+  }
+
+  private setStep(index: number) {
+    if (this.finished) return;
+    this.index = index;
+    const step = TOUR_STEPS[index];
+    if (step.id === 'drag') this.instanceBaseline = this.countInstances();
+    this.renderTooltip(step);
+    this.tick();
+  }
+
+  private renderTooltip(step: TourStepDefinition) {
+    const tooltip = this.tooltip;
+    if (!tooltip) return;
+    const t = this.plugin.t;
+    tooltip.empty();
+    tooltip.createDiv({ cls: 'note-modules-tour-progress', text: t('quickStartProgress', { current: this.index + 1, total: TOUR_STEPS.length }) });
+    tooltip.createEl('strong', { cls: 'note-modules-tour-title', text: t(step.titleKey) });
+    if (step.id === 'setup') {
+      tooltip.createEl('p', { text: t('quickStartStepSkill', { paths: AGENT_SKILL_PATHS.join(', ') }) });
+      tooltip.createEl('p', { text: t('quickStartStepAgent') });
+      tooltip.createEl('pre', { cls: 'note-modules-tour-prompt' }).createEl('code', { text: AGENT_SKILL_EXAMPLE_PROMPT });
+      tooltip.createEl('p', { text: t('quickStartStepModule') });
+    } else if (step.textKey) {
+      tooltip.createEl('p', { text: t(step.textKey) });
+    }
+    const actions = tooltip.createDiv({ cls: 'note-modules-tour-actions' });
+    const isLast = this.index === TOUR_STEPS.length - 1;
+    actions.createEl('button', { text: t(isLast ? 'quickStartFinish' : 'quickStartNext'), cls: 'mod-cta' }).addEventListener('click', () => {
+      if (isLast) this.finish();
+      else this.goTo(this.index + 1);
+    });
+    actions.createEl('button', { text: t('quickStartExit') }).addEventListener('click', () => this.finish());
+  }
+
+  private tick() {
+    if (this.finished || !this.root) return;
+    const step = TOUR_STEPS[this.index];
+    if (step.id === 'drag' && this.countInstances() > this.instanceBaseline) {
+      this.goTo(this.index + 1);
+      return;
+    }
+    const target = step.targetSelector ? this.findTarget(step.targetSelector) : null;
+    const rect = target && typeof target.getBoundingClientRect === 'function' ? target.getBoundingClientRect() : null;
+    if (rect && (rect.width > 0 || rect.height > 0)) this.showAround(rect);
+    else this.showCentered();
+  }
+
+  private showAround(rect: DOMRect) {
+    const { dim, spotlight, tooltip, arrow } = this;
+    if (!dim || !spotlight || !tooltip || !arrow) return;
+    dim.style.display = 'none';
+    spotlight.style.display = 'block';
+    const pad = 6;
+    spotlight.style.left = `${Math.max(0, rect.left - pad)}px`;
+    spotlight.style.top = `${Math.max(0, rect.top - pad)}px`;
+    spotlight.style.width = `${rect.width + pad * 2}px`;
+    spotlight.style.height = `${rect.height + pad * 2}px`;
+
+    const view = this.doc.defaultView;
+    const vw = Math.max(360, view?.innerWidth || 1200);
+    const vh = Math.max(240, view?.innerHeight || 800);
+    const tw = tooltip.offsetWidth || Math.min(340, vw - 24);
+    const th = tooltip.offsetHeight || (TOUR_STEPS[this.index].id === 'setup' ? 300 : 190);
+    const gap = 14;
+    let placement: 'above' | 'below' = 'below';
+    let top = rect.bottom + gap;
+    if (top + th > vh - 12) {
+      const above = rect.top - gap - th;
+      if (above >= 12) {
+        top = above;
+        placement = 'above';
+      } else {
+        top = Math.max(12, Math.min(top, vh - th - 12));
+      }
+    }
+    const left = Math.max(12, Math.min(rect.left + rect.width / 2 - tw / 2, vw - tw - 12));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+    const arrowX = Math.max(left + 18, Math.min(rect.left + rect.width / 2, left + tw - 18));
+    arrow.className = `note-modules-tour-arrow note-modules-tour-arrow-${placement === 'below' ? 'up' : 'down'}`;
+    arrow.style.left = `${arrowX - 9}px`;
+    arrow.style.top = placement === 'below' ? `${top - 8}px` : `${top + th - 1}px`;
+    arrow.style.display = 'block';
+  }
+
+  private showCentered() {
+    const { dim, spotlight, tooltip, arrow } = this;
+    if (!dim || !spotlight || !tooltip || !arrow) return;
+    dim.style.display = 'block';
+    spotlight.style.display = 'none';
+    arrow.style.display = 'none';
+    const view = this.doc.defaultView;
+    const vw = Math.max(360, view?.innerWidth || 1200);
+    const vh = Math.max(240, view?.innerHeight || 800);
+    const tw = tooltip.offsetWidth || Math.min(340, vw - 24);
+    const th = tooltip.offsetHeight || (TOUR_STEPS[this.index].id === 'setup' ? 300 : 190);
+    tooltip.style.left = `${Math.max(12, (vw - tw) / 2)}px`;
+    tooltip.style.top = `${Math.max(12, (vh - th) / 2)}px`;
+  }
+
+  private countInstances() {
+    return this.doc.querySelectorAll(`[data-note-module-instance="${SAMPLE_MODULE_ID}"]`).length;
+  }
+
+  private findTarget(selector: string): Element | null {
+    const nodes = Array.from(this.doc.querySelectorAll(selector));
+    return nodes.length ? nodes[nodes.length - 1] : null;
+  }
 }
 
 class FetchConsentModal extends Modal {
@@ -1861,7 +2163,7 @@ class FetchConsentModal extends Modal {
     if (this.source.auth) contentEl.createEl('p', { text: t('consentAuth', { secret: this.source.auth.secretRef }) });
     contentEl.createEl('p', { text: t('consentNote'), cls: 'note-modules-hint' });
     const actions = contentEl.createDiv({ cls: 'note-modules-delete-actions' });
-    actions.createEl('button', { text: t('allowSource'), cls: 'mod-cta' }).addEventListener('click', () => this.choose(true));
+    actions.createEl('button', { text: t('allowSource'), cls: 'mod-cta note-modules-consent-allow' }).addEventListener('click', () => this.choose(true));
     actions.createEl('button', { text: t('cancel') }).addEventListener('click', () => this.choose(false));
   }
   private choose(approved: boolean) {

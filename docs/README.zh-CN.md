@@ -10,6 +10,7 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 
 - **对 Agent 友好的创作方式** — 模块是以普通 JSON 文件形式存在，由 Agent 按照内置的 [Note Modules skill](../skills/note-modules/SKILL.md) 生成。
 - **自动加载** — 把 `.note-modules/<id>.json` 文件放进 vault，插件会自动校验并加载，无需导入弹窗。该点开头目录不会显示在 Obsidian 文件列表中，插件会定时检查它的变化。
+- **内置示例模块** — 首次加载时插件会写入 `.note-modules/sample-location-weather.json`：一个可编辑的天气卡片，读写笔记属性，并调用无需 API 密钥的 Open-Meteo。可像普通模块一样删除，删除后不会再次创建。
 - **自由发挥的 HTML + CSS 视图** — 可以自由编写允许范围内的 HTML 结构和带作用域的 CSS，而不必从固定控件类型中挑选。
 - **笔记属性绑定** — 通过输入框、清单、下拉选择、进度条和按钮读写顶层 YAML 属性；写入后同一实例内所有绑定元素同步刷新。
 - **固定行为协议** — 使用 `data-*` 属性实现属性绑定、递增/重置/切换、条件显示、计时器和网络结果展示；不执行任意 JavaScript。
@@ -64,7 +65,9 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 
 ## 快速上手
 
-首次启用插件时会自动弹出简短的 **Quick start** 引导：
+首次启用插件时会自动启动交互式 **Quick start** 引导。每一步都会压暗屏幕，用聚焦框和箭头指向要操作的按钮，并在你完成真实操作后自动进入下一步：把示例卡片拖入准备好的示例笔记，随后实例会自动发起请求并弹出授权弹窗，点击 **允许此来源** 即可。以后可在 **设置 → Note Modules → Quick start guide** 中重新打开。
+
+要创建自己的模块：
 
 1. 在你的 vault 文件夹中打开 Claude Code 或 Codex（插件已经把 skill 安装到 `.agents/skills` 和 `.claude/skills`）。
 2. 让 Agent 创建一个模块，例如：
@@ -74,6 +77,8 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 3. Agent 保存 `.note-modules/reading-focus.json`。模块卡片会自动出现在 Note Modules 侧栏中，无需导入。
 4. 将 **Reading focus** 卡片拖进笔记。
 5. 点击 **Add 1 page**：笔记的 `pages_read` frontmatter 属性会更新，所有绑定的显示都会同步刷新。
+
+插件还会创建一篇可直接试用的笔记 **Note Modules Example.md**，里面已预填北京的 `weather_place`、`weather_latitude`（`39.9042`）和 `weather_longitude`（`116.4074`）。侧栏内置了 **Example: Location weather** 示例模块：把它拖进这篇示例笔记，实例会立即请求天气并弹出授权弹窗，允许 Open-Meteo 一次即可。输入框会写入笔记的 frontmatter，之后修改坐标会自动刷新天气。
 
 一个联网示例：
 
@@ -162,7 +167,6 @@ Note Modules 是一个 Obsidian 插件，负责校验、渲染并运行保存在
 - 单个请求来源无法把地理编码接口和天气接口串联起来。请改用坐标属性，或使用一个能直接接收所需查询的 API。
 - 设置里的网络编辑器用于调整已有请求；新增或删除来源需由 Agent 在模块 JSON 中完成。
 - 移动端、Callout 和 Bases 的渲染尚未验证。
-- 插件目前以桌面端为主，尚未进入社区插件目录。
 
 ## 开发
 

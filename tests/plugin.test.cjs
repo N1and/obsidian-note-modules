@@ -300,10 +300,10 @@ function createApp(root, frontmatter) {
   return { app, vault, frontmatter: fm, emitMetadataChange(filePath = 'note.md') { for (const listener of metadataListeners) listener({ path: filePath }); } };
 }
 
-async function createPlugin(root, frontmatter = {}) {
+async function createPlugin(root, frontmatter = {}, data = {}) {
   const { app, vault, frontmatter: fm, emitMetadataChange } = createApp(root, frontmatter);
   const plugin = new NoteModulesPlugin(app, { id: 'note-modules' });
-  plugin._loadedData = { secrets: {}, consents: {} };
+  plugin._loadedData = { secrets: {}, consents: {}, sampleModuleSeeded: true, exampleNoteSeeded: true, ...data };
   await plugin.onload();
   return { plugin, vault, frontmatter: fm, emitMetadataChange };
 }
@@ -359,7 +359,9 @@ test('loads modules only from Note Modules files and ignores plugin data modules
         readingView
       ],
       secrets: {},
-      consents: {}
+      consents: {},
+      sampleModuleSeeded: true,
+      exampleNoteSeeded: true
     };
     await plugin.onload();
     assert.deepEqual(plugin.modules(), []);
@@ -1325,28 +1327,140 @@ test('installs and updates the bundled Agent skill in project skill folders', as
   }
 });
 
-test('opens the quick start guide with skill paths and an example prompt', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-guide-'));
+test('runs the guided tour with spotlight steps that advance on real clicks', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-tour-'));
+  dom.document.body.innerHTML = '';
+  let plugin = null;
   try {
-    const { plugin } = await createPlugin(root);
-    ModalStub.instances.length = 0;
-    plugin.openQuickStart();
-    const modal = ModalStub.instances[ModalStub.instances.length - 1];
-    assert.equal(modal.title, 'Quick start');
-    const collectText = node => [node.text ?? '', ...(node.children ?? []).map(collectText)].join(' ');
-    const text = collectText(modal.contentEl);
-    assert.ok(text.includes('.agents/skills/note-modules/SKILL.md'));
-    assert.ok(text.includes('.claude/skills/note-modules/SKILL.md'));
-    assert.ok(text.includes('Create a reading focus module for this note.'));
-    assert.ok(text.includes('.note-modules/<id>.json'));
-    modal.close();
-    assert.equal(modal.closed, true);
+    ({ plugin } = await createPlugin(root));
+    plugin.app.workspace.containerEl = { ownerDocument: dom.document };
 
-    const factory = plugin._viewFactories.get('note-modules-manager');
-    const container = createDomContainer();
-    const view = factory({ containerEl: container });
-    view.render();
-    assert.equal(container.querySelector('.note-modules-guide-button'), null);
+    const rect = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height, width, height, x: left, y: top });
+    const card = dom.document.createElement('div');
+    card.className = 'note-modules-card';
+    card.setAttribute('data-module-id', 'sample-location-weather');
+    card.getBoundingClientRect = () => rect(800, 120, 180, 80);
+    dom.document.body.appendChild(card);
+
+    await plugin.startQuickStart();
+    const tourRoot = dom.document.querySelector('.note-modules-tour');
+    assert.ok(tourRoot, 'tour overlay is mounted');
+    const tooltip = () => dom.document.querySelector('.note-modules-tour-tooltip');
+    const nextButton = () => dom.document.querySelector('.note-modules-tour-tooltip button.mod-cta');
+    const click = el => el.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    const waitText = async (text, label) => waitFor(() => tooltip().textContent.includes(text), label);
+
+    assert.ok(tooltip().textContent.includes('Step 1 of 4'));
+    assert.ok(tooltip().textContent.includes('.agents/skills/note-modules/SKILL.md'));
+    assert.ok(tooltip().textContent.includes('Create a reading focus module for this note.'));
+    assert.equal(plugin.tour !== null, true);
+
+    click(nextButton());
+    assert.ok(tooltip().textContent.includes('Step 2 of 4'));
+    assert.ok(tooltip().textContent.includes('Drag the built-in example'));
+    await waitFor(() => dom.document.querySelector('.note-modules-tour-spotlight').style.display === 'block', 'spotlight on card');
+    assert.equal(dom.document.querySelector('.note-modules-tour-arrow').style.display, 'block');
+
+    const instance = dom.document.createElement('div');
+    instance.setAttribute('data-note-module-instance', 'sample-location-weather');
+    instance.getBoundingClientRect = () => rect(200, 120, 500, 220);
+    const deleteButton = dom.document.createElement('button');
+    deleteButton.className = 'note-modules-instance-delete';
+    deleteButton.getBoundingClientRect = () => rect(660, 80, 90, 26);
+    instance.appendChild(deleteButton);
+    dom.document.body.appendChild(instance);
+
+    await waitText('Step 3 of 4', 'step 3 after drag');
+    assert.ok(tooltip().textContent.includes('Allow this source'));
+    assert.ok(tooltip().textContent.includes('as soon as the instance is created'));
+
+    const allowButton = dom.document.createElement('button');
+    allowButton.className = 'note-modules-consent-allow';
+    allowButton.getBoundingClientRect = () => rect(500, 420, 150, 32);
+    dom.document.body.appendChild(allowButton);
+    await waitFor(() => dom.document.querySelector('.note-modules-tour-spotlight').style.left === '494px', 'spotlight on allow button');
+
+    click(allowButton);
+    assert.ok(tooltip().textContent.includes('Step 4 of 4'));
+    assert.ok(tooltip().textContent.includes('Delete instance'));
+    await waitFor(() => dom.document.querySelector('.note-modules-tour-spotlight').style.width === '102px', 'spotlight on delete button');
+
+    click(nextButton());
+    assert.equal(dom.document.querySelector('.note-modules-tour'), null);
+  } finally {
+    if (plugin) plugin.endTour();
+    dom.document.body.innerHTML = '';
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('skips the approval step when Open-Meteo is already approved', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-tour-approved-'));
+  dom.document.body.innerHTML = '';
+  let plugin = null;
+  try {
+    ({ plugin } = await createPlugin(root, {}, {
+      sampleModuleSeeded: false,
+      consents: {
+        'sample-location-weather::Open-Meteo': {
+          endpoint: 'https://api.open-meteo.com/v1/forecast',
+          method: 'GET',
+          approvedAt: '2026-12-16T00:00:00.000Z'
+        }
+      }
+    }));
+    plugin.app.workspace.containerEl = { ownerDocument: dom.document };
+
+    await plugin.startQuickStart();
+    const click = el => el.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    const tooltip = () => dom.document.querySelector('.note-modules-tour-tooltip');
+    click(dom.document.querySelector('.note-modules-tour-tooltip button.mod-cta'));
+    assert.ok(tooltip().textContent.includes('Step 2 of 4'));
+
+    const instance = dom.document.createElement('div');
+    instance.setAttribute('data-note-module-instance', 'sample-location-weather');
+    const deleteButton = dom.document.createElement('button');
+    deleteButton.className = 'note-modules-instance-delete';
+    instance.appendChild(deleteButton);
+    dom.document.body.appendChild(instance);
+
+    await waitFor(() => tooltip().textContent.includes('Step 4 of 4'), 'skip approval step when already approved');
+    assert.equal(tooltip().textContent.includes('Step 3 of 4'), false);
+    assert.ok(tooltip().textContent.includes('Delete instance'));
+  } finally {
+    if (plugin) plugin.endTour();
+    dom.document.body.innerHTML = '';
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('seeds an example note once with weather properties and keeps user edits', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-example-note-'));
+  try {
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    const { plugin } = await createPlugin(root, {}, { exampleNoteSeeded: false });
+    const notePath = path.join(root, 'Note Modules Example.md');
+    assert.equal(fs.existsSync(notePath), true);
+    const content = fs.readFileSync(notePath, 'utf8');
+    assert.ok(content.includes('weather_latitude: 39.9042'));
+    assert.ok(content.includes('weather_longitude: 116.4074'));
+    assert.ok(content.includes('weather_place:'));
+    assert.ok(content.includes('Example: Location weather'));
+    assert.equal(plugin._savedData.exampleNoteSeeded, true);
+
+    fs.unlinkSync(notePath);
+    const { app } = createApp(root, {});
+    const reloaded = new NoteModulesPlugin(app, { id: 'note-modules' });
+    reloaded._loadedData = plugin._savedData;
+    await reloaded.onload();
+    assert.equal(fs.existsSync(notePath), false);
+
+    fs.writeFileSync(notePath, 'my edited example note');
+    const { app: app2 } = createApp(root, {});
+    const fresh = new NoteModulesPlugin(app2, { id: 'note-modules' });
+    fresh._loadedData = { secrets: {}, consents: {}, sampleModuleSeeded: true, exampleNoteSeeded: false };
+    await fresh.onload();
+    assert.equal(fs.readFileSync(notePath, 'utf8'), 'my edited example note');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1373,6 +1487,113 @@ test('detects externally written modules in the hidden folder by polling', async
     fs.unlinkSync(path.join(moduleDir, 'external-module.json'));
     await plugin.pollModuleFiles();
     assert.equal(plugin.moduleById('external-module'), undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('built-in example requests weather on creation and opens the approval dialog first', async () => {
+  const originalFetch = global.fetch;
+  const fetchCalls = [];
+  global.fetch = async (url) => {
+    fetchCalls.push(String(url));
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        current: { temperature_2m: 12.3, relative_humidity_2m: 45, wind_speed_10m: 8 }
+      })
+    };
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-sample-auto-'));
+  try {
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    const { plugin } = await createPlugin(root, {
+      weather_place: '北京',
+      weather_latitude: 39.9042,
+      weather_longitude: 116.4074
+    }, { sampleModuleSeeded: false });
+    ModalStub.instances.length = 0;
+
+    const container = createDomContainer();
+    mountModule(plugin, container, 'sample-location-weather');
+    await waitFor(() => ModalStub.instances.length === 1, 'consent dialog opens automatically on instance creation');
+    const modal = ModalStub.instances[0];
+    assert.equal(modal.title, plugin.t('consentTitle'));
+    assert.equal(fetchCalls.length, 0);
+    const findAllow = el => {
+      if (typeof el.cls === 'string' && el.cls.includes('note-modules-consent-allow')) return el;
+      for (const child of el.children ?? []) {
+        const found = findAllow(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    const allowButton = findAllow(modal.contentEl);
+    assert.ok(allowButton, 'dialog exposes the allow button');
+    for (const listener of allowButton.listeners.get('click') ?? []) listener();
+    await waitFor(() => {
+      const temp = container.querySelector('[data-bind="net:Open-Meteo:current.temperature_2m"]');
+      return temp && temp.textContent === '12.3';
+    }, 'weather displayed after approval');
+    assert.equal(fetchCalls.length, 1);
+    assert.ok(fetchCalls[0].includes('latitude=39.9042'));
+    assert.ok(fetchCalls[0].includes('longitude=116.4074'));
+    assert.equal(container.querySelector('[data-bind="net:Open-Meteo:current.relative_humidity_2m"]').textContent, '45');
+  } finally {
+    global.fetch = originalFetch;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('seeds the built-in example module once and leaves user files alone', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-sample-'));
+  try {
+    fs.writeFileSync(path.join(root, 'note.md'), '');
+    const { plugin } = await createPlugin(root, {}, { sampleModuleSeeded: false });
+    const target = path.join(root, '.note-modules', 'sample-location-weather.json');
+    assert.equal(fs.existsSync(target), true);
+    const sample = plugin.moduleById('sample-location-weather');
+    assert.ok(sample);
+    assert.equal(sample.name, 'Example: Location weather');
+    const source = sample.externalData.sources[0];
+    assert.equal(source.endpoint, 'https://api.open-meteo.com/v1/forecast');
+    assert.equal(source.auth, null);
+    assert.deepEqual(source.sends, ['weather_latitude', 'weather_longitude']);
+    assert.equal(source.params.latitude, '{note.weather_latitude}');
+    assert.equal(sample.externalData.refresh.onOpen, true);
+    assert.equal(plugin._savedData.sampleModuleSeeded, true);
+
+    const container = createDomContainer();
+    mountModule(plugin, container, 'sample-location-weather');
+    assert.ok(container.querySelector('input[data-bind="weather_latitude"]'));
+    assert.ok(container.querySelector('input[data-bind="weather_place"]'));
+    assert.ok(container.querySelector('[data-if-not="weather_latitude"]'));
+    assert.equal(container.textContent.includes('Open-Meteo'), true);
+
+    fs.unlinkSync(target);
+    const { app } = createApp(root, {});
+    const reloaded = new NoteModulesPlugin(app, { id: 'note-modules' });
+    reloaded._loadedData = plugin._savedData;
+    await reloaded.onload();
+    assert.equal(fs.existsSync(target), false);
+    assert.equal(reloaded.moduleById('sample-location-weather'), undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('does not overwrite an existing module with the sample id', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-sample-existing-'));
+  try {
+    const moduleDir = path.join(root, '.note-modules');
+    fs.mkdirSync(moduleDir, { recursive: true });
+    const custom = { schemaVersion: 1, id: 'sample-location-weather', name: 'My custom module', view: { html: '<p>custom</p>' }, active: true, externalData: null };
+    const target = path.join(moduleDir, 'sample-location-weather.json');
+    fs.writeFileSync(target, JSON.stringify(custom, null, 2));
+    const { plugin } = await createPlugin(root, {}, { sampleModuleSeeded: false });
+    assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).name, 'My custom module');
+    assert.equal(plugin.moduleById('sample-location-weather').name, 'My custom module');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

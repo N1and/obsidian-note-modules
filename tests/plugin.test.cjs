@@ -1496,6 +1496,20 @@ test('runs the guided tour with spotlight steps that advance on real clicks', as
     assert.equal(dom.document.querySelector('.note-modules-tour-spotlight').style.display, 'none');
     assert.equal(dom.document.querySelector('.note-modules-tour-arrow').style.display, 'none');
 
+    let copiedText = null;
+    const navigatorPrototype = Object.getPrototypeOf(dom.window.navigator);
+    Object.defineProperty(navigatorPrototype, 'clipboard', {
+      value: { writeText: async text => { copiedText = text; } },
+      configurable: true
+    });
+    const copyButton = dom.document.querySelector('.note-modules-tour-copy');
+    assert.ok(copyButton, 'step 5 has a copy prompt button');
+    assert.equal(copyButton.textContent, 'Copy prompt');
+    click(copyButton);
+    await waitFor(() => copyButton.textContent === 'Copied', 'copy button confirms the prompt was copied');
+    assert.ok(copiedText && copiedText.startsWith('Create a reading focus module for this note.'));
+    assert.ok(copiedText.includes('reading_preflight'));
+
     click(nextButton());
     assert.equal(dom.document.querySelector('.note-modules-tour'), null);
   } finally {

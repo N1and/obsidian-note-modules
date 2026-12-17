@@ -27,6 +27,7 @@ export default class QuickStartTour {
   private tooltip: HTMLElement | null = null;
   private arrow: HTMLElement | null = null;
   private timer: number | null = null;
+  private copyResetTimer: number | null = null;
   private index = 0;
   private instanceBaseline = 0;
   private finished = false;
@@ -52,6 +53,10 @@ export default class QuickStartTour {
     if (this.timer !== null) {
       window.clearInterval(this.timer);
       this.timer = null;
+    }
+    if (this.copyResetTimer !== null) {
+      window.clearTimeout(this.copyResetTimer);
+      this.copyResetTimer = null;
     }
     this.doc.removeEventListener('click', this.handleClick, true);
     this.root?.remove();
@@ -113,6 +118,9 @@ export default class QuickStartTour {
     } else if (step.id === 'create') {
       tooltip.createEl('p', { text: t('quickStartStepSkill', { paths: AGENT_SKILL_PATHS.join(', ') }) });
       tooltip.createEl('p', { text: t('quickStartStepAgent') });
+      const promptBar = tooltip.createDiv({ cls: 'note-modules-tour-prompt-bar' });
+      const copyButton = promptBar.createEl('button', { text: t('quickStartCopyPrompt'), cls: 'note-modules-tour-copy' });
+      copyButton.addEventListener('click', () => { void this.copyPrompt(copyButton); });
       tooltip.createEl('pre', { cls: 'note-modules-tour-prompt' }).createEl('code', { text: AGENT_SKILL_EXAMPLE_PROMPT });
       tooltip.createEl('p', { text: t('quickStartStepModule') });
     } else if (step.textKey) {
@@ -125,6 +133,37 @@ export default class QuickStartTour {
       else this.goTo(this.index + 1);
     });
     actions.createEl('button', { text: t('quickStartExit') }).addEventListener('click', () => this.finish());
+  }
+
+  private async copyPrompt(button: HTMLButtonElement): Promise<void> {
+    const t = this.plugin.t;
+    let copied = false;
+    try {
+      const clipboard = this.doc.defaultView?.navigator?.clipboard;
+      if (clipboard && typeof clipboard.writeText === 'function') {
+        await clipboard.writeText(AGENT_SKILL_EXAMPLE_PROMPT);
+        copied = true;
+      }
+    } catch { /* Fall through to the selection-based copy below. */ }
+    if (!copied) {
+      try {
+        const area = this.doc.createElement('textarea');
+        area.value = AGENT_SKILL_EXAMPLE_PROMPT;
+        area.setAttribute('readonly', '');
+        area.setCssStyles({ position: 'fixed', left: '-9999px', opacity: '0' });
+        this.doc.body.appendChild(area);
+        area.select();
+        copied = typeof (this.doc as Document & { execCommand?: (command: string) => boolean }).execCommand === 'function'
+          && (this.doc as Document & { execCommand: (command: string) => boolean }).execCommand('copy');
+        area.remove();
+      } catch { copied = false; }
+    }
+    button.textContent = t(copied ? 'quickStartPromptCopied' : 'quickStartCopyFailed');
+    if (this.copyResetTimer !== null) window.clearTimeout(this.copyResetTimer);
+    this.copyResetTimer = window.setTimeout(() => {
+      this.copyResetTimer = null;
+      if (button.isConnected) button.textContent = t('quickStartCopyPrompt');
+    }, 2000);
   }
 
   private tick() {

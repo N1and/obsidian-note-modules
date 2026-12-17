@@ -1,6 +1,6 @@
 {
   "name": "obsidian-note-modules",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "description": "Agent-authored interactive widgets for Obsidian notes",
   "scripts": {

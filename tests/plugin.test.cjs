@@ -1538,6 +1538,39 @@ test('drops a sidebar module at the pointer line instead of the editor cursor', 
   }
 });
 
+test('removes a module instance without scrolling the note to another instance', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-instance-remove-'));
+  try {
+    const noteText = ['Intro', '', '```note-module', '{"id":"alpha"}', '```', '', 'Outro', ''].join('\n');
+    fs.writeFileSync(path.join(root, 'note.md'), noteText);
+    const { plugin } = await createPlugin(root);
+    const editor = createEditorStub(noteText);
+    let scrollTop = 140;
+    editor.getScrollInfo = () => ({ top: scrollTop, left: 0 });
+    editor.scrollTo = (x, y) => { if (typeof y === 'number') scrollTop = y; };
+    editor.listSelections = () => [{ anchor: { line: 0, ch: 2 }, head: { line: 0, ch: 2 } }];
+    editor.setSelections = ranges => { editor.restoredSelections = ranges; };
+    const baseReplaceRange = editor.replaceRange;
+    editor.replaceRange = (replacement, from, to) => {
+      baseReplaceRange(replacement, from, to);
+      scrollTop = 999;
+    };
+    const view = new MarkdownViewStub({});
+    view.file = new TFileStub('note.md');
+    view.editor = editor;
+    view.getMode = () => 'source';
+    view.containerEl = dom.document.createElement('div');
+    plugin.app.workspace.getLeavesOfType = () => [{ view }];
+
+    plugin.removeModuleBlock(new TFileStub('note.md'), { lineStart: 2, lineEnd: 4 });
+    assert.equal(editor.getValue(), ['Intro', '', '', 'Outro', ''].join('\n'));
+    assert.equal(scrollTop, 140, 'removing an instance keeps the scroll position');
+    assert.deepEqual(editor.restoredSelections, [{ anchor: { line: 0, ch: 2 }, head: { line: 0, ch: 2 } }]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('installs and updates the bundled Agent skill in project skill folders', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-skill-'));
   try {

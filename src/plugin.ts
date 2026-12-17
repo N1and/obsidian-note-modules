@@ -799,7 +799,14 @@ export default class NoteModulesPlugin extends Plugin {
     if (!section) { new Notice(this.t('moduleBlockNotFound')); return; }
     const view = this.findMarkdownView(file.path);
     if (!view) { new Notice(this.t('openEditableViewToRemove')); return; }
-    view.editor.replaceRange('', { line: section.lineStart, ch: 0 }, { line: Math.min(section.lineEnd + 1, view.editor.lineCount()), ch: 0 });
+    const current = view.editor.getValue();
+    const eol = current.includes('\r\n') ? '\r\n' : '\n';
+    const lines = current.split(/\r?\n/);
+    const start = Math.max(0, Math.min(section.lineStart, lines.length));
+    const end = Math.max(start, Math.min(section.lineEnd + 1, lines.length));
+    if (end <= start) return;
+    const next = [...lines.slice(0, start), ...lines.slice(end)].join(eol);
+    this.applyEditorTextKeepingView(view, current, next);
   }
 
   async removeInstance(file: TFile, section: { lineStart: number; lineEnd: number } | null, module: ModuleDefinition, removeBoundData: boolean) {

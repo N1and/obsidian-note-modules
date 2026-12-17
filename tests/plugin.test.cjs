@@ -1416,6 +1416,16 @@ test('drops a sidebar module at the pointer line instead of the editor cursor', 
 
     const { plugin } = await createPlugin(root);
     const editor = createEditorStub(noteText);
+    let scrollTop = 180;
+    editor.getScrollInfo = () => ({ top: scrollTop, left: 0 });
+    editor.scrollTo = (x, y) => { if (typeof y === 'number') scrollTop = y; };
+    editor.listSelections = () => [{ anchor: { line: 6, ch: 2 }, head: { line: 6, ch: 2 } }];
+    editor.setSelections = ranges => { editor.restoredSelections = ranges; };
+    const baseReplaceRange = editor.replaceRange;
+    editor.replaceRange = (replacement, from, to) => {
+      baseReplaceRange(replacement, from, to);
+      scrollTop = 999;
+    };
     const lines = noteText.split('\n');
     const lineStartOffsets = [];
     let offset = 0;
@@ -1442,6 +1452,16 @@ test('drops a sidebar module at the pointer line instead of the editor cursor', 
     view.getMode = () => 'source';
     const wrapper = dom.document.createElement('div');
     wrapper.className = 'workspace-leaf-content';
+    const scroller = dom.document.createElement('div');
+    scroller.className = 'cm-scroller';
+    let scrollValue = 0;
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollValue,
+      set: value => { scrollValue = value; },
+      configurable: true
+    });
+    scroller.getBoundingClientRect = () => ({ left: 0, right: 600, top: 100, bottom: 400, height: 300, width: 600 });
+    wrapper.appendChild(scroller);
     const textLine = dom.document.createElement('div');
     textLine.className = 'cm-line';
     textLine.textContent = 'L2';
@@ -1449,6 +1469,14 @@ test('drops a sidebar module at the pointer line instead of the editor cursor', 
     dom.document.body.appendChild(wrapper);
     view.containerEl = wrapper;
     plugin.app.workspace.getLeavesOfType = () => [{ view }];
+
+    const rafQueue = [];
+    const previousRaf = dom.window.requestAnimationFrame;
+    const previousCancel = dom.window.cancelAnimationFrame;
+    const previousElementFromPoint = dom.document.elementFromPoint;
+    dom.window.requestAnimationFrame = callback => { rafQueue.push(callback); return rafQueue.length; };
+    dom.window.cancelAnimationFrame = () => {};
+    dom.document.elementFromPoint = () => textLine;
 
     const card = dom.document.createElement('div');
     card.className = 'note-modules-card';
@@ -1482,16 +1510,29 @@ test('drops a sidebar module at the pointer line instead of the editor cursor', 
     assert.ok(indicator, 'drop line indicator is shown for a sidebar module');
     assert.equal(indicator.style.top, '179px');
 
+    textLine.dispatchEvent(dragEvent('dragover', 395));
+    assert.equal(scrollValue, 0, 'no scroll before the animation tick runs');
+    const tick = rafQueue.shift();
+    assert.equal(typeof tick, 'function', 'dragover schedules an auto-scroll tick');
+    tick();
+    assert.ok(scrollValue > 0, 'dragging near the bottom edge scrolls the note down');
+
     textLine.dispatchEvent(dragEvent('drop', 175));
     const block = ['```note-module', JSON.stringify({ id: 'drag-new' }), '```'];
     const expected = ['Intro', '', 'L1', '', ...block, '', 'L2', '', 'Outro', ''].join('\n');
     await waitFor(() => editor.getValue() === expected, 'sidebar module dropped at the pointer line');
     assert.equal(plugin.moduleDragState, null);
+    assert.equal(plugin.dragAutoScroll, null, 'auto-scroll stops after drop');
     assert.equal(card.classList.contains('is-dragging'), false);
     assert.equal(dom.document.body.querySelector('.note-modules-instance-drop-line'), null);
+    assert.equal(scrollTop, 180, 'the note keeps its scroll position after the insert');
+    assert.deepEqual(editor.restoredSelections, [{ anchor: { line: 10, ch: 2 }, head: { line: 10, ch: 2 } }]);
     card.dispatchEvent(dragEvent('dragend', 0));
     dom.document.body.removeChild(wrapper);
     dom.document.body.removeChild(card);
+    if (previousRaf === undefined) delete dom.window.requestAnimationFrame; else dom.window.requestAnimationFrame = previousRaf;
+    if (previousCancel === undefined) delete dom.window.cancelAnimationFrame; else dom.window.cancelAnimationFrame = previousCancel;
+    if (previousElementFromPoint === undefined) delete dom.document.elementFromPoint; else dom.document.elementFromPoint = previousElementFromPoint;
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

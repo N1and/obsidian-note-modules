@@ -4,7 +4,7 @@ import { isScriptStorageKey, MAX_SCRIPT_STORAGE_KEYS } from './script-runtime';
 import agentSkillText from '../skills/note-modules/SKILL.md';
 import { SAMPLE_MODULE } from './sample-module';
 import { LanguagePreference, Locale, MessageKey, MessageParams, resolveLocale, translate } from './i18n';
-import { AGENT_SKILL_PATHS, DRAG_MIME, EXAMPLE_NOTE_PATH, LANGUAGE_EVENT, MODULE_EVENT, MODULE_POLL_INTERVAL_MS, SCRIPT_SETTING_EVENT, VIEW_TYPE, applyEditorText, errorText, moduleBlock, modulePropertyPaths, parseLanguagePreference, parseModuleRefId, resolveEditorLineDrop } from './shared';
+import { AGENT_SKILL_PATHS, computeTextChange, DRAG_MIME, EXAMPLE_NOTE_PATH, getEditorScroller, LANGUAGE_EVENT, MODULE_EVENT, MODULE_POLL_INTERVAL_MS, SCRIPT_SETTING_EVENT, textPosition, VIEW_TYPE, errorText, moduleBlock, modulePropertyPaths, parseLanguagePreference, parseModuleRefId, resolveEditorLineDrop } from './shared';
 import type { EditorLineDrop, InstanceDragState, SourceConsent, SourcePreview, StoredData } from './shared';
 import ModuleRenderer from './renderer';
 import ModuleManagerView from './manager-view';
@@ -26,6 +26,7 @@ export default class NoteModulesPlugin extends Plugin {
   moduleDragState: { id: string; element: HTMLElement; doc: Document } | null = null;
   private moduleDropHandled = false;
   private instanceLineIndicator: HTMLElement | null = null;
+  private dragAutoScroll: { doc: Document; view: MarkdownView; x: number; y: number; refresh: (x: number, y: number) => void; raf: number | null } | null = null;
 
   beginInstanceDrag(state: InstanceDragState) {
     this.clearInstanceDrag();
@@ -61,9 +62,59 @@ export default class NoteModulesPlugin extends Plugin {
     if (element && this.instanceDrag?.element !== element) return;
     this.instanceDrag?.element.classList.remove('is-dragging');
     this.instanceDrag = null;
+    this.stopDragAutoScroll();
     this.setInstanceDropTarget(null);
     this.clearInstanceLineIndicator();
   }
+
+  updateDragAutoScroll(doc: Document, view: MarkdownView, x: number, y: number, refresh: (x: number, y: number) => void) {
+    if (this.dragAutoScroll) {
+      this.dragAutoScroll.doc = doc;
+      this.dragAutoScroll.view = view;
+      this.dragAutoScroll.x = x;
+      this.dragAutoScroll.y = y;
+      this.dragAutoScroll.refresh = refresh;
+      return;
+    }
+    this.dragAutoScroll = { doc, view, x, y, refresh, raf: null };
+    const win = doc.defaultView ?? window;
+    if (typeof win.requestAnimationFrame === 'function') {
+      this.dragAutoScroll.raf = win.requestAnimationFrame(this.handleDragAutoScroll);
+    }
+  }
+
+  stopDragAutoScroll() {
+    const state = this.dragAutoScroll;
+    if (!state) return;
+    const win = state.doc.defaultView ?? window;
+    if (state.raf !== null && typeof win.cancelAnimationFrame === 'function') win.cancelAnimationFrame(state.raf);
+    this.dragAutoScroll = null;
+  }
+
+  private readonly handleDragAutoScroll = () => {
+    const state = this.dragAutoScroll;
+    if (!state) return;
+    const win = state.doc.defaultView ?? window;
+    state.raf = typeof win.requestAnimationFrame === 'function' ? win.requestAnimationFrame(this.handleDragAutoScroll) : null;
+    const scroller = getEditorScroller(state.view);
+    if (!scroller || typeof scroller.getBoundingClientRect !== 'function') return;
+    const rect = scroller.getBoundingClientRect();
+    if (!rect || rect.height <= 0) return;
+    if (state.x < rect.left || state.x > rect.right) return;
+    const edge = Math.min(72, Math.max(32, rect.height * 0.2));
+    let delta = 0;
+    if (state.y >= rect.top - edge && state.y < rect.top + edge) {
+      const ratio = Math.max(0, Math.min(1, (rect.top + edge - state.y) / (2 * edge)));
+      delta = -Math.max(4, Math.round(ratio * 28));
+    } else if (state.y <= rect.bottom + edge && state.y > rect.bottom - edge) {
+      const ratio = Math.max(0, Math.min(1, (state.y - (rect.bottom - edge)) / (2 * edge)));
+      delta = Math.max(4, Math.round(ratio * 28));
+    }
+    if (delta === 0) return;
+    const before = scroller.scrollTop;
+    scroller.scrollTop = before + delta;
+    if (scroller.scrollTop !== before) state.refresh(state.x, state.y);
+  };
 
   beginModuleDrag(moduleId: string, element: HTMLElement) {
     if (!this.moduleById(moduleId)?.active) return;
@@ -84,6 +135,7 @@ export default class NoteModulesPlugin extends Plugin {
     drag.doc.removeEventListener('dragover', this.handleModuleDragOver, true);
     drag.doc.removeEventListener('drop', this.handleModuleDragDrop, true);
     this.moduleDragState = null;
+    this.stopDragAutoScroll();
     this.clearInstanceLineIndicator();
   }
 
@@ -98,13 +150,12 @@ export default class NoteModulesPlugin extends Plugin {
     return null;
   }
 
-  private resolveModuleNoteDrop(event: DragEvent): { view: MarkdownView; drop: EditorLineDrop } | null {
-    const target = event.target as Element | null;
+  private resolveModuleNoteDropAt(target: Element | null, clientX: number, clientY: number): { view: MarkdownView; drop: EditorLineDrop } | null {
     const view = this.findMarkdownViewAt(target);
     if (!view) return null;
     const closest = target && typeof target.closest === 'function' ? target.closest.bind(target) : null;
     if (closest?.('.metadata-container, .frontmatter-container, .cm-gutters')) return null;
-    const drop = resolveEditorLineDrop(view, event.clientX, event.clientY);
+    const drop = resolveEditorLineDrop(view, clientX, clientY);
     if (!drop) return null;
     return { view, drop };
   }
@@ -112,18 +163,25 @@ export default class NoteModulesPlugin extends Plugin {
   private readonly handleModuleDragOver = (event: DragEvent) => {
     const drag = this.moduleDragState;
     if (!drag) return;
-    const resolved = this.resolveModuleNoteDrop(event);
-    if (!resolved) { this.clearInstanceLineIndicator(); return; }
+    const resolved = this.resolveModuleNoteDropAt(event.target as Element | null, event.clientX, event.clientY);
+    if (!resolved) { this.stopDragAutoScroll(); this.clearInstanceLineIndicator(); return; }
     event.preventDefault();
     event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     this.showInstanceLineIndicator(resolved.drop, drag.doc);
+    this.updateDragAutoScroll(drag.doc, resolved.view, event.clientX, event.clientY, (x, y) => {
+      if (this.moduleDragState !== drag) return;
+      const target = typeof drag.doc.elementFromPoint === 'function' ? drag.doc.elementFromPoint(x, y) : null;
+      const next = this.resolveModuleNoteDropAt(target, x, y);
+      if (next) this.showInstanceLineIndicator(next.drop, drag.doc);
+      else this.clearInstanceLineIndicator();
+    });
   };
 
   private readonly handleModuleDragDrop = (event: DragEvent) => {
     const drag = this.moduleDragState;
     if (!drag) return;
-    const resolved = this.resolveModuleNoteDrop(event);
+    const resolved = this.resolveModuleNoteDropAt(event.target as Element | null, event.clientX, event.clientY);
     if (!resolved) { this.endModuleDrag(); return; }
     event.preventDefault();
     event.stopPropagation();
@@ -134,11 +192,71 @@ export default class NoteModulesPlugin extends Plugin {
     if (!view.file || !view.editor) return;
     const current = view.editor.getValue();
     const result = insertModuleBlockAtLine(current, drag.id, drop.line);
-    if (result?.changed) applyEditorText(view.editor, current, result.text);
+    if (result?.changed) this.applyEditorTextKeepingView(view, current, result.text);
   };
+
+  private applyEditorTextKeepingView(view: MarkdownView, oldText: string, newText: string) {
+    const editor = view.editor;
+    const change = computeTextChange(oldText, newText);
+    if (!change) return;
+    const oldLength = oldText.length;
+    const newLength = newText.length;
+    let selections: Array<{ anchor: { line: number; ch: number }; head: { line: number; ch: number } }> | null = null;
+    try {
+      if (typeof editor.listSelections === 'function') {
+        const list = editor.listSelections();
+        if (Array.isArray(list) && list.length > 0) {
+          selections = list.map(selection => ({ anchor: { line: selection.anchor.line, ch: selection.anchor.ch }, head: { line: selection.head.line, ch: selection.head.ch } }));
+        }
+      }
+    } catch { selections = null; }
+    let scrollTop: number | null = null;
+    try {
+      if (typeof editor.getScrollInfo === 'function') {
+        const info = editor.getScrollInfo();
+        if (info && Number.isFinite(info.top)) scrollTop = info.top;
+      }
+    } catch { scrollTop = null; }
+    editor.replaceRange(change.inserted, change.from, change.to);
+    if (selections) {
+      const oldLines = oldText.split('\n');
+      const offsetOf = (position: { line: number; ch: number }) => {
+        const line = Math.max(0, Math.min(position.line, oldLines.length - 1));
+        let offset = 0;
+        for (let index = 0; index < line; index++) offset += oldLines[index].length + 1;
+        return Math.max(0, Math.min(offset + Math.max(0, position.ch), oldLength));
+      };
+      const mapOffset = (offset: number) => {
+        if (offset <= change.prefix) return Math.min(offset, newLength);
+        const removedEnd = oldLength - change.suffix;
+        if (offset >= removedEnd) return Math.max(0, Math.min(offset + (newLength - oldLength), newLength));
+        return Math.min(change.prefix + change.inserted.length, newLength);
+      };
+      const mapped = selections.map(selection => ({
+        anchor: textPosition(newText, mapOffset(offsetOf(selection.anchor))),
+        head: textPosition(newText, mapOffset(offsetOf(selection.head)))
+      }));
+      try {
+        if (typeof editor.setSelections === 'function') editor.setSelections(mapped);
+        else if (typeof editor.setSelection === 'function' && mapped[0]) editor.setSelection(mapped[0].anchor, mapped[0].head);
+      } catch { /* Selection restore is best-effort. */ }
+    }
+    if (scrollTop !== null) {
+      const restore = () => {
+        try { if (typeof editor.scrollTo === 'function') editor.scrollTo(null, scrollTop); } catch { /* Ignore scroll restore failures. */ }
+      };
+      restore();
+      const win = view.containerEl?.ownerDocument?.defaultView ?? window;
+      if (win && typeof win.requestAnimationFrame === 'function') {
+        win.requestAnimationFrame(() => { restore(); win.requestAnimationFrame(restore); });
+        win.setTimeout(restore, 120);
+      }
+    }
+  }
 
   private clearInstanceDrag() {
     this.instanceDrag = null;
+    this.stopDragAutoScroll();
     this.setInstanceDropTarget(null);
     this.clearInstanceLineIndicator();
   }
@@ -698,7 +816,7 @@ export default class NoteModulesPlugin extends Plugin {
       const current = view.editor.getValue();
       const result = compute(current);
       if (!result) { new Notice(this.t('instanceMoveFailed')); return false; }
-      if (result.changed) applyEditorText(view.editor, current, result.text);
+      if (result.changed) this.applyEditorTextKeepingView(view, current, result.text);
       return result.changed;
     }
     const holder: { status: 'failed' | 'changed' | 'unchanged' } = { status: 'failed' };

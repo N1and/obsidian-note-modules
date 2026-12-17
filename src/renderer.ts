@@ -1,4 +1,5 @@
 import { MarkdownRenderChild, Notice, sanitizeHTMLToDom, TFile, requestUrl } from 'obsidian';
+import type { MarkdownView } from 'obsidian';
 import { buildSourceRequest, ExternalDataSource, extractResponseField, interpolateParams, isValidPropertyName, ModuleDefinition, scopeCss, sanitizeViewHtml, ViewSpec } from './schema';
 import { FETCH_TIMEOUT_MS, INSTANCE_DRAG_MIME, LANGUAGE_EVENT, MAX_NETWORK_RESPONSE_BYTES, PROPERTY_REFRESH_DEBOUNCE_MS, SCRIPT_SETTING_EVENT, cloneValue, coerceAttributeValue, errorText, formatDisplayValue, formatTimer, parseAttributeNumber, parseTimerSeconds, resolveEditorLineDrop } from './shared';
 import type { EditorLineDrop } from './shared';
@@ -233,7 +234,7 @@ export default class ModuleRenderer extends MarkdownRenderChild {
     this.noteDragDoc = null;
   }
 
-  private resolveNoteLineDrop(event: DragEvent): EditorLineDrop | null {
+  private resolveNoteDropTarget(event: DragEvent): { view: MarkdownView; drop: EditorLineDrop } | null {
     const drag = this.plugin.instanceDrag;
     if (!drag || drag.filePath !== this.file.path) return null;
     const view = this.plugin.findMarkdownView(this.file.path);
@@ -241,7 +242,8 @@ export default class ModuleRenderer extends MarkdownRenderChild {
     const target = event.target as Element | null;
     const container = (view as unknown as { containerEl?: HTMLElement }).containerEl;
     if (container && target && typeof container.contains === 'function' && !container.contains(target)) return null;
-    return resolveEditorLineDrop(view, event.clientX, event.clientY);
+    const drop = resolveEditorLineDrop(view, event.clientX, event.clientY);
+    return drop ? { view, drop } : null;
   }
 
   private handleNoteDragOver(event: DragEvent) {
@@ -250,15 +252,29 @@ export default class ModuleRenderer extends MarkdownRenderChild {
     const target = event.target as Element | null;
     const closest = target && typeof target.closest === 'function' ? target.closest.bind(target) : null;
     if (closest?.('.note-modules-module, .metadata-container, .frontmatter-container, .cm-gutters')) {
+      this.plugin.stopDragAutoScroll();
       this.plugin.clearInstanceLineIndicator();
       return;
     }
-    const drop = this.resolveNoteLineDrop(event);
-    if (!drop) { this.plugin.clearInstanceLineIndicator(); return; }
+    const resolved = this.resolveNoteDropTarget(event);
+    if (!resolved) {
+      this.plugin.stopDragAutoScroll();
+      this.plugin.clearInstanceLineIndicator();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    this.plugin.showInstanceLineIndicator(drop);
+    this.plugin.showInstanceLineIndicator(resolved.drop);
+    this.plugin.updateDragAutoScroll(drag.element.ownerDocument, resolved.view, event.clientX, event.clientY, (x, y) => {
+      const active = this.plugin.instanceDrag;
+      if (!active || active.filePath !== this.file.path) return;
+      const view = this.plugin.findMarkdownView(this.file.path);
+      if (!view) { this.plugin.clearInstanceLineIndicator(); return; }
+      const drop = resolveEditorLineDrop(view, x, y);
+      if (drop) this.plugin.showInstanceLineIndicator(drop);
+      else this.plugin.clearInstanceLineIndicator();
+    });
   }
 
   private handleNoteDrop(event: DragEvent) {
@@ -267,18 +283,23 @@ export default class ModuleRenderer extends MarkdownRenderChild {
     const target = event.target as Element | null;
     const closest = target && typeof target.closest === 'function' ? target.closest.bind(target) : null;
     if (closest?.('.note-modules-module, .metadata-container, .frontmatter-container, .cm-gutters')) {
+      this.plugin.stopDragAutoScroll();
       this.plugin.clearInstanceLineIndicator();
       return;
     }
-    const drop = this.resolveNoteLineDrop(event);
-    if (!drop) { this.plugin.clearInstanceLineIndicator(); return; }
+    const resolved = this.resolveNoteDropTarget(event);
+    if (!resolved) {
+      this.plugin.stopDragAutoScroll();
+      this.plugin.clearInstanceLineIndicator();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const draggedSection = drag.getSection();
     this.detachNoteDropListeners();
     this.plugin.endInstanceDrag(drag.element);
     if (!draggedSection) { new Notice(this.plugin.t('instanceMoveFailed')); return; }
-    void this.plugin.moveInstanceToLine(this.file, draggedSection, drop.line);
+    void this.plugin.moveInstanceToLine(this.file, draggedSection, resolved.drop.line);
   }
 
   private bindInstanceDrag(root: HTMLElement, handle: HTMLElement) {

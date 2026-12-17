@@ -1,4 +1,4 @@
-import type { Editor, MarkdownView } from 'obsidian';
+import type { Editor, EditorPosition, MarkdownView } from 'obsidian';
 import { isValidPropertyName, MODULE_BLOCK_LANGUAGE, type ModuleBlockRange, type ModuleDefinition } from './schema';
 import type { LanguagePreference } from './i18n';
 
@@ -66,8 +66,16 @@ export function textPosition(text: string, offset: number) {
   return { line: before.split('\n').length - 1, ch: lastBreak < 0 ? offset : offset - lastBreak - 1 };
 }
 
-export function applyEditorText(editor: Editor, oldText: string, newText: string) {
-  if (oldText === newText) return;
+export interface TextChange {
+  prefix: number;
+  suffix: number;
+  from: EditorPosition;
+  to: EditorPosition;
+  inserted: string;
+}
+
+export function computeTextChange(oldText: string, newText: string): TextChange | null {
+  if (oldText === newText) return null;
   const maxPrefix = Math.min(oldText.length, newText.length);
   let prefix = 0;
   while (prefix < maxPrefix && oldText[prefix] === newText[prefix]) prefix++;
@@ -77,9 +85,25 @@ export function applyEditorText(editor: Editor, oldText: string, newText: string
     suffix < newText.length - prefix &&
     oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]
   ) suffix++;
-  const from = textPosition(oldText, prefix);
-  const to = textPosition(oldText, oldText.length - suffix);
-  editor.replaceRange(newText.slice(prefix, newText.length - suffix), from, to);
+  return {
+    prefix,
+    suffix,
+    from: textPosition(oldText, prefix),
+    to: textPosition(oldText, oldText.length - suffix),
+    inserted: newText.slice(prefix, newText.length - suffix)
+  };
+}
+
+export function applyEditorText(editor: Editor, oldText: string, newText: string) {
+  const change = computeTextChange(oldText, newText);
+  if (!change) return;
+  editor.replaceRange(change.inserted, change.from, change.to);
+}
+
+export function getEditorScroller(view: MarkdownView): HTMLElement | null {
+  const container = view.containerEl as HTMLElement | undefined;
+  if (!container || typeof container.querySelector !== 'function') return null;
+  return container.querySelector<HTMLElement>('.cm-scroller');
 }
 
 export function getEditorCodeMirror(view: MarkdownView): CodeMirrorView | null {

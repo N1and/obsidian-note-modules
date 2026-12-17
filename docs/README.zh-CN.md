@@ -6,6 +6,12 @@
 
 Agent Widgets 是一个 Obsidian 插件，负责校验、渲染并运行保存在 vault 中 `.note-modules/` 目录下的模块。模块可以读写当前笔记的 frontmatter 属性、展示带样式的 HTML/CSS 界面、运行计时器，并在用户授权后调用显式声明的 HTTPS API。需要自定义逻辑的模块还可以附带沙箱脚本，脚本默认关闭，需在设置中手动启用。
 
+## 演示
+
+![Agent Widgets 演示：AI Agent 生成习惯打卡模块，拖入笔记后直接在 Obsidian 中使用](assets/agent-widgets-demo.gif)
+
+*一句提示词 -> Agent 生成模块 -> 拖入笔记 -> 直接使用。* [查看 1080p60 MP4](assets/agent-widgets-demo.mp4)
+
 ## 功能特性
 
 - **对 Agent 友好的创作方式** — 模块是以普通 JSON 文件形式存在，由 Agent 按照内置的 [Agent Widgets skill](../skills/note-modules/SKILL.md) 生成。

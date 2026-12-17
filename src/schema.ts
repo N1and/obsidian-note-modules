@@ -193,6 +193,29 @@ export function moveModuleBlockToLine(
   return { text, changed: text !== source };
 }
 
+export function insertModuleBlockAtLine(
+  source: string,
+  moduleId: string,
+  insertLine: number
+): ModuleBlockMoveResult | null {
+  if (!Number.isInteger(insertLine)) return null;
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  const lines = source.split(/\r?\n/);
+  const isBlank = (line: string | undefined) => line !== undefined && line.trim() === '';
+  const blockLines = ['```note-module', JSON.stringify({ id: moduleId }), '```'];
+  let targetLine = Math.max(0, Math.min(insertLine, lines.length));
+  const frontmatterEnd = frontmatterClosingLine(lines);
+  if (frontmatterEnd >= 0 && targetLine <= frontmatterEnd) targetLine = frontmatterEnd + 1;
+  let insertAt = targetLine;
+  if (insertAt === lines.length && lines[lines.length - 1] === '') insertAt -= 1;
+  const insertLines: string[] = [];
+  if (insertAt > 0 && !isBlank(lines[insertAt - 1])) insertLines.push('');
+  insertLines.push(...blockLines);
+  if (insertAt < lines.length && !isBlank(lines[insertAt])) insertLines.push('');
+  const text = [...lines.slice(0, insertAt), ...insertLines, ...lines.slice(insertAt)].join(eol);
+  return { text, changed: text !== source };
+}
+
 function frontmatterClosingLine(lines: string[]): number {
   if (lines[0]?.trim() !== '---') return -1;
   for (let i = 1; i < lines.length; i++) {

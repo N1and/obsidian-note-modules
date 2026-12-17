@@ -495,6 +495,7 @@ test('reorders sidebar modules by dragging cards and persists the order', async 
     };
     cards[2].dispatchEvent(makeDragEvent('dragstart'));
     assert.ok(dataTransfer.data['application/x-note-module'].includes('"gamma"'));
+    assert.equal(plugin.moduleDragState?.id, 'gamma');
     cards[0].dispatchEvent(makeDragEvent('dragover'));
     assert.equal(cards[0].classList.contains('note-modules-card-drop-before'), true);
     cards[0].dispatchEvent(makeDragEvent('drop'));
@@ -1397,6 +1398,100 @@ test('drops a module instance onto plain note text at the pointer line', async (
     await waitFor(() => editor.getValue() === expected, 'free drop into note text');
     assert.equal(dom.document.body.querySelector('.note-modules-instance-drop-line'), null);
     dom.document.body.removeChild(wrapper);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('drops a sidebar module at the pointer line instead of the editor cursor', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-module-drop-'));
+  try {
+    const moduleDir = path.join(root, '.note-modules');
+    fs.mkdirSync(moduleDir, { recursive: true });
+    fs.writeFileSync(path.join(moduleDir, 'drag-new.json'), JSON.stringify({
+      schemaVersion: 1, id: 'drag-new', name: 'Drag New', description: '', view: { html: '<p>N</p>' }, active: true, externalData: null
+    }));
+    const noteText = ['Intro', '', 'L1', '', 'L2', '', 'Outro', ''].join('\n');
+    fs.writeFileSync(path.join(root, 'note.md'), noteText);
+
+    const { plugin } = await createPlugin(root);
+    const editor = createEditorStub(noteText);
+    const lines = noteText.split('\n');
+    const lineStartOffsets = [];
+    let offset = 0;
+    for (const item of lines) { lineStartOffsets.push(offset); offset += item.length + 1; }
+    const lineAt = valueOffset => {
+      const before = noteText.slice(0, valueOffset);
+      const index = before.split('\n').length - 1;
+      return { number: index + 1, from: lineStartOffsets[index], to: lineStartOffsets[index] + lines[index].length };
+    };
+    let pointerOffset = lineStartOffsets[3];
+    editor.cm = {
+      state: { doc: { length: noteText.length, lines: lines.length, lineAt } },
+      contentDOM: { getBoundingClientRect: () => ({ left: 50, width: 500, top: 80, bottom: 400, height: 320 }) },
+      posAtCoords: () => pointerOffset,
+      coordsAtPos: valueOffset => {
+        const line = lineAt(valueOffset);
+        const top = 100 + (line.number - 1) * 20;
+        return { left: 50, right: 550, top, bottom: top + 20 };
+      }
+    };
+    const view = new MarkdownViewStub({});
+    view.file = new TFileStub('note.md');
+    view.editor = editor;
+    view.getMode = () => 'source';
+    const wrapper = dom.document.createElement('div');
+    wrapper.className = 'workspace-leaf-content';
+    const textLine = dom.document.createElement('div');
+    textLine.className = 'cm-line';
+    textLine.textContent = 'L2';
+    wrapper.appendChild(textLine);
+    dom.document.body.appendChild(wrapper);
+    view.containerEl = wrapper;
+    plugin.app.workspace.getLeavesOfType = () => [{ view }];
+
+    const card = dom.document.createElement('div');
+    card.className = 'note-modules-card';
+    card.setAttribute('data-module-id', 'drag-new');
+    dom.document.body.appendChild(card);
+
+    const dataTransfer = {
+      data: {},
+      setData(type, value) { this.data[type] = value; },
+      getData(type) { return this.data[type] ?? ''; },
+      effectAllowed: '', dropEffect: ''
+    };
+    const dragEvent = (type, clientY) => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      Object.defineProperty(event, 'clientX', { value: 120 });
+      Object.defineProperty(event, 'clientY', { value: clientY });
+      return event;
+    };
+
+    plugin.beginModuleDrag('drag-new', card);
+    assert.equal(plugin.moduleDragState?.id, 'drag-new');
+    assert.equal(card.classList.contains('is-dragging'), true);
+
+    pointerOffset = lineStartOffsets[4];
+    const over = dragEvent('dragover', 175);
+    textLine.dispatchEvent(over);
+    assert.equal(over.defaultPrevented, true, 'dragover over note text is accepted for a sidebar module');
+    assert.equal(dataTransfer.dropEffect, 'copy');
+    const indicator = dom.document.body.querySelector('.note-modules-instance-drop-line');
+    assert.ok(indicator, 'drop line indicator is shown for a sidebar module');
+    assert.equal(indicator.style.top, '179px');
+
+    textLine.dispatchEvent(dragEvent('drop', 175));
+    const block = ['```note-module', JSON.stringify({ id: 'drag-new' }), '```'];
+    const expected = ['Intro', '', 'L1', '', ...block, '', 'L2', '', 'Outro', ''].join('\n');
+    await waitFor(() => editor.getValue() === expected, 'sidebar module dropped at the pointer line');
+    assert.equal(plugin.moduleDragState, null);
+    assert.equal(card.classList.contains('is-dragging'), false);
+    assert.equal(dom.document.body.querySelector('.note-modules-instance-drop-line'), null);
+    card.dispatchEvent(dragEvent('dragend', 0));
+    dom.document.body.removeChild(wrapper);
+    dom.document.body.removeChild(card);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

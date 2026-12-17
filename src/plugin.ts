@@ -1,10 +1,10 @@
 import { MarkdownPostProcessorContext, MarkdownView, Notice, Plugin, TFile, WorkspaceLeaf } from 'obsidian';
-import { countModuleBlocks, duplicateModule, ExternalDataDeclaration, ExternalDataSource, isModuleFilePath, MODULE_BLOCK_LANGUAGE, MODULE_FOLDER, ModuleBlockMoveResult, ModuleBlockRange, ModuleDefinition, moduleFilePath, moveModuleBlock, moveModuleBlockToLine, parseModuleFile, removeModuleBlocks, serializeModule, validateModule } from './schema';
+import { countModuleBlocks, duplicateModule, ExternalDataDeclaration, ExternalDataSource, insertModuleBlockAtLine, isModuleFilePath, MODULE_BLOCK_LANGUAGE, MODULE_FOLDER, ModuleBlockMoveResult, ModuleBlockRange, ModuleDefinition, moduleFilePath, moveModuleBlock, moveModuleBlockToLine, parseModuleFile, removeModuleBlocks, serializeModule, validateModule } from './schema';
 import { isScriptStorageKey, MAX_SCRIPT_STORAGE_KEYS } from './script-runtime';
 import agentSkillText from '../skills/note-modules/SKILL.md';
 import { SAMPLE_MODULE } from './sample-module';
 import { LanguagePreference, Locale, MessageKey, MessageParams, resolveLocale, translate } from './i18n';
-import { AGENT_SKILL_PATHS, DRAG_MIME, EXAMPLE_NOTE_PATH, LANGUAGE_EVENT, MODULE_EVENT, MODULE_POLL_INTERVAL_MS, SCRIPT_SETTING_EVENT, VIEW_TYPE, applyEditorText, errorText, moduleBlock, modulePropertyPaths, parseLanguagePreference, parseModuleRefId } from './shared';
+import { AGENT_SKILL_PATHS, DRAG_MIME, EXAMPLE_NOTE_PATH, LANGUAGE_EVENT, MODULE_EVENT, MODULE_POLL_INTERVAL_MS, SCRIPT_SETTING_EVENT, VIEW_TYPE, applyEditorText, errorText, moduleBlock, modulePropertyPaths, parseLanguagePreference, parseModuleRefId, resolveEditorLineDrop } from './shared';
 import type { EditorLineDrop, InstanceDragState, SourceConsent, SourcePreview, StoredData } from './shared';
 import ModuleRenderer from './renderer';
 import ModuleManagerView from './manager-view';
@@ -23,6 +23,8 @@ export default class NoteModulesPlugin extends Plugin {
   private approvalPrompts = new Map<string, Promise<boolean>>();
   instanceDrag: InstanceDragState | null = null;
   instanceDropTarget: HTMLElement | null = null;
+  moduleDragState: { id: string; element: HTMLElement; doc: Document } | null = null;
+  private moduleDropHandled = false;
   private instanceLineIndicator: HTMLElement | null = null;
 
   beginInstanceDrag(state: InstanceDragState) {
@@ -30,12 +32,12 @@ export default class NoteModulesPlugin extends Plugin {
     this.instanceDrag = state;
   }
 
-  showInstanceLineIndicator(drop: EditorLineDrop) {
-    const doc = this.instanceDrag?.element.ownerDocument;
-    if (!doc?.body) return;
-    if (!this.instanceLineIndicator || this.instanceLineIndicator.ownerDocument !== doc) {
+  showInstanceLineIndicator(drop: EditorLineDrop, doc?: Document) {
+    const targetDoc = doc ?? this.instanceDrag?.element.ownerDocument;
+    if (!targetDoc?.body) return;
+    if (!this.instanceLineIndicator || this.instanceLineIndicator.ownerDocument !== targetDoc) {
       this.instanceLineIndicator?.remove();
-      this.instanceLineIndicator = doc.body.createDiv({ cls: 'note-modules-instance-drop-line' });
+      this.instanceLineIndicator = targetDoc.body.createDiv({ cls: 'note-modules-instance-drop-line' });
     }
     this.instanceLineIndicator.setCssStyles({
       left: `${Math.max(0, drop.left)}px`,
@@ -62,6 +64,78 @@ export default class NoteModulesPlugin extends Plugin {
     this.setInstanceDropTarget(null);
     this.clearInstanceLineIndicator();
   }
+
+  beginModuleDrag(moduleId: string, element: HTMLElement) {
+    if (!this.moduleById(moduleId)?.active) return;
+    const doc = element.ownerDocument;
+    if (!doc) return;
+    this.endModuleDrag();
+    this.moduleDragState = { id: moduleId, element, doc };
+    element.classList.add('is-dragging');
+    doc.addEventListener('dragover', this.handleModuleDragOver, true);
+    doc.addEventListener('drop', this.handleModuleDragDrop, true);
+  }
+
+  endModuleDrag(element?: HTMLElement) {
+    const drag = this.moduleDragState;
+    if (!drag) return;
+    if (element && drag.element !== element) return;
+    drag.element.classList.remove('is-dragging');
+    drag.doc.removeEventListener('dragover', this.handleModuleDragOver, true);
+    drag.doc.removeEventListener('drop', this.handleModuleDragDrop, true);
+    this.moduleDragState = null;
+    this.clearInstanceLineIndicator();
+  }
+
+  private findMarkdownViewAt(target: Element | null): MarkdownView | null {
+    if (!target) return null;
+    for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView)) continue;
+      const container = (view as unknown as { containerEl?: HTMLElement }).containerEl;
+      if (container && typeof container.contains === 'function' && container.contains(target)) return view;
+    }
+    return null;
+  }
+
+  private resolveModuleNoteDrop(event: DragEvent): { view: MarkdownView; drop: EditorLineDrop } | null {
+    const target = event.target as Element | null;
+    const view = this.findMarkdownViewAt(target);
+    if (!view) return null;
+    const closest = target && typeof target.closest === 'function' ? target.closest.bind(target) : null;
+    if (closest?.('.metadata-container, .frontmatter-container, .cm-gutters')) return null;
+    const drop = resolveEditorLineDrop(view, event.clientX, event.clientY);
+    if (!drop) return null;
+    return { view, drop };
+  }
+
+  private readonly handleModuleDragOver = (event: DragEvent) => {
+    const drag = this.moduleDragState;
+    if (!drag) return;
+    const resolved = this.resolveModuleNoteDrop(event);
+    if (!resolved) { this.clearInstanceLineIndicator(); return; }
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    this.showInstanceLineIndicator(resolved.drop, drag.doc);
+  };
+
+  private readonly handleModuleDragDrop = (event: DragEvent) => {
+    const drag = this.moduleDragState;
+    if (!drag) return;
+    const resolved = this.resolveModuleNoteDrop(event);
+    if (!resolved) { this.endModuleDrag(); return; }
+    event.preventDefault();
+    event.stopPropagation();
+    this.moduleDropHandled = true;
+    window.setTimeout(() => { this.moduleDropHandled = false; }, 0);
+    const { view, drop } = resolved;
+    this.endModuleDrag();
+    if (!view.file || !view.editor) return;
+    const current = view.editor.getValue();
+    const result = insertModuleBlockAtLine(current, drag.id, drop.line);
+    if (result?.changed) applyEditorText(view.editor, current, result.text);
+  };
 
   private clearInstanceDrag() {
     this.instanceDrag = null;
@@ -130,6 +204,7 @@ export default class NoteModulesPlugin extends Plugin {
     this.registerInterval(window.setInterval(() => { void this.pollModuleFiles(); }, MODULE_POLL_INTERVAL_MS));
     this.registerEvent(this.app.workspace.on('editor-drop', (event, editor) => {
       if (event.defaultPrevented) return;
+      if (this.moduleDropHandled) { this.moduleDropHandled = false; return; }
       const payload = event.dataTransfer?.getData(DRAG_MIME);
       if (!payload) return;
       const moduleId = parseModuleRefId(payload);

@@ -1,6 +1,6 @@
 import { ItemView, Notice, Setting, WorkspaceLeaf } from 'obsidian';
 import { ModuleDefinition, validateModule } from './schema';
-import { DRAG_MIME, VIEW_TYPE, errorText, moduleBlock } from './shared';
+import { DRAG_MIME, VIEW_TYPE, errorText } from './shared';
 import { DeleteModuleModal } from './modals';
 import type NoteModulesPlugin from './plugin';
 
@@ -32,14 +32,15 @@ export default class ModuleManagerView extends ItemView {
     card.addEventListener('dragstart', event => {
       this.draggingModuleId = module.id;
       card.classList.add('is-dragging');
+      if (module.active) this.plugin.beginModuleDrag(module.id, card);
       if (!event.dataTransfer) return;
       event.dataTransfer.setData(DRAG_MIME, JSON.stringify({ id: module.id }));
-      if (module.active) event.dataTransfer.setData('text/plain', moduleBlock(module.id).trim());
       event.dataTransfer.effectAllowed = module.active ? 'copyMove' : 'move';
     });
     card.addEventListener('dragend', () => {
       this.draggingModuleId = null;
       card.classList.remove('is-dragging');
+      this.plugin.endModuleDrag(card);
       this.clearDropIndicators();
     });
     card.addEventListener('dragover', event => {

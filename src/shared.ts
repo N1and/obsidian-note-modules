@@ -44,7 +44,7 @@ export const AGENT_SKILL_PATHS = [
   '.agents/skills/note-modules/SKILL.md',
   '.claude/skills/note-modules/SKILL.md'
 ] as const;
-export const EXAMPLE_NOTE_PATH = 'Note Modules Example.md';
+export const EXAMPLE_NOTE_PATH = 'Agent Widgets Example.md';
 export const AGENT_SKILL_EXAMPLE_PROMPT = 'Create a reading focus module for this note. Track pages_read from 0 to 30 with a progress display, an "Add 1 page" button, a reset button, a 25-minute timer, and a checklist stored in reading_preflight as a list.';
 
 export function moduleBlock(moduleId: string) { return `\n\n\`\`\`${MODULE_BLOCK_LANGUAGE}\n${JSON.stringify({ id: moduleId })}\n\`\`\`\n`; }

@@ -1,9 +1,9 @@
 {
   "id": "note-modules",
-  "name": "Note Modules",
+  "name": "Agent Widgets",
   "version": "0.1.8",
   "minAppVersion": "1.7.2",
-  "description": "Author and run reusable declarative modules inside your notes.",
+  "description": "Let your AI agent build small interactive widgets inside your notes.",
   "author": "N1and",
   "authorUrl": "https://github.com/N1and",
   "isDesktopOnly": false

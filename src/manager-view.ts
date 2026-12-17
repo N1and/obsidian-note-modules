@@ -9,7 +9,7 @@ export default class ModuleManagerView extends ItemView {
   private draggingModuleId: string | null = null;
   constructor(leaf: WorkspaceLeaf, private readonly plugin: NoteModulesPlugin) { super(leaf); }
   override getViewType() { return VIEW_TYPE; }
-  override getDisplayText() { return 'Note Modules'; }
+  override getDisplayText() { return 'Agent Widgets'; }
   override getIcon() { return 'dice'; }
 
   override onOpen() { this.render(); return Promise.resolve(); }

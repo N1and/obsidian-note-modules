@@ -382,7 +382,7 @@ const readingView = {
   externalData: null
 };
 
-test('loads modules only from Note Modules files and ignores plugin data modules', async () => {
+test('loads modules only from Agent Widgets files and ignores plugin data modules', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-data-'));
   try {
     fs.writeFileSync(path.join(root, 'note.md'), '');
@@ -407,7 +407,7 @@ test('loads modules only from Note Modules files and ignores plugin data modules
   }
 });
 
-test('auto-loads, updates, duplicates and deletes module files in the Note Modules folder', async () => {
+test('auto-loads, updates, duplicates and deletes module files in the Agent Widgets folder', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-modules-'));
   try {
     const moduleDir = path.join(root, '.note-modules');
@@ -1551,7 +1551,7 @@ test('seeds an example note once with weather properties and keeps user edits', 
   try {
     fs.writeFileSync(path.join(root, 'note.md'), '');
     const { plugin } = await createPlugin(root, {}, { exampleNoteSeeded: false });
-    const notePath = path.join(root, 'Note Modules Example.md');
+    const notePath = path.join(root, 'Agent Widgets Example.md');
     assert.equal(fs.existsSync(notePath), true);
     const content = fs.readFileSync(notePath, 'utf8');
     assert.ok(content.includes('weather_latitude: 39.9042'));

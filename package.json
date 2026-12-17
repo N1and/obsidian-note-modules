@@ -2,7 +2,7 @@
   "name": "obsidian-note-modules",
   "version": "0.1.8",
   "private": true,
-  "description": "Declarative note-native modules for Obsidian",
+  "description": "Agent-authored interactive widgets for Obsidian notes",
   "scripts": {
     "build": "node esbuild.config.mjs",
     "typecheck": "tsc --noEmit",

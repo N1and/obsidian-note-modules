@@ -1,7 +1,7 @@
 {
   "id": "note-modules",
   "name": "Agent Widgets",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "minAppVersion": "1.7.2",
   "description": "Let your AI agent build small interactive widgets inside your notes.",
   "author": "N1and",
